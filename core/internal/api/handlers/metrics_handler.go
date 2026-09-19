@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/alpkeskin/rota/core/internal/checkstats"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -14,8 +15,10 @@ import (
 
 // MetricsHandler handles system metrics requests
 type MetricsHandler struct {
-	logger      *logger.Logger
-	geoProvider func() *GeoMetrics
+	logger           *logger.Logger
+	geoProvider      func() *GeoMetrics
+	hcProvider       func() checkstats.Snapshot
+	globalHCProvider func() checkstats.GlobalHealthCheckSnapshot
 }
 
 // NewMetricsHandler creates a new metrics handler. The provider functions are
@@ -23,10 +26,14 @@ type MetricsHandler struct {
 func NewMetricsHandler(
 	log *logger.Logger,
 	geoProvider func() *GeoMetrics,
+	hcProvider func() checkstats.Snapshot,
+	globalHCProvider func() checkstats.GlobalHealthCheckSnapshot,
 ) *MetricsHandler {
 	return &MetricsHandler{
-		logger:      log,
-		geoProvider: geoProvider,
+		logger:           log,
+		geoProvider:      geoProvider,
+		hcProvider:       hcProvider,
+		globalHCProvider: globalHCProvider,
 	}
 }
 
@@ -50,7 +57,9 @@ type SystemMetrics struct {
 	Runtime RuntimeMetrics `json:"runtime"`
 	// Geo is the GeoIP batch-enrichment pipeline (feature 03). Omitted when
 	// the geo provider is not wired.
-	Geo *GeoMetrics `json:"geo,omitempty"`
+	Geo               *GeoMetrics                           `json:"geo,omitempty"`
+	HealthCheck       *checkstats.Snapshot                  `json:"health_check,omitempty"`
+	GlobalHealthCheck *checkstats.GlobalHealthCheckSnapshot `json:"global_health_check,omitempty"`
 }
 
 // MemoryMetrics represents memory usage metrics
@@ -180,6 +189,15 @@ func (h *MetricsHandler) collectSystemMetrics() *SystemMetrics {
 	// GeoIP batch-enrichment pipeline metrics (feature 03).
 	if h.geoProvider != nil {
 		metrics.Geo = h.geoProvider()
+	}
+	// Health-check metrics (rolling window + global orphan scheduler snapshot).
+	if h.hcProvider != nil {
+		hc := h.hcProvider()
+		metrics.HealthCheck = &hc
+	}
+	if h.globalHCProvider != nil {
+		globalHC := h.globalHCProvider()
+		metrics.GlobalHealthCheck = &globalHC
 	}
 
 	return metrics

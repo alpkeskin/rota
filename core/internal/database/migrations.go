@@ -634,7 +634,19 @@ var migrations = []Migration{
 			ALTER TABLE proxy_users ADD COLUMN IF NOT EXISTS allow_mcp BOOLEAN NOT NULL DEFAULT false;
 		`,
 		Down: `
-			ALTER TABLE proxy_users DROP COLUMN IF EXISTS allow_mcp;
+			ALTER TABLE proxy_users DROP COLUMN IF NOT EXISTS allow_mcp;
+		`,
+	},
+	{
+		Version:     32,
+		Description: "Seed global_health_check setting (enabled, 30 min) for existing installations",
+		Up: `
+			INSERT INTO settings (key, value, updated_at) VALUES
+			('global_health_check', '{"enabled": true, "interval_minutes": 30}'::jsonb, NOW())
+			ON CONFLICT (key) DO NOTHING;
+		`,
+		Down: `
+			DELETE FROM settings WHERE key = 'global_health_check';
 		`,
 	},
 }
