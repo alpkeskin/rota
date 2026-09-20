@@ -3,13 +3,16 @@ package services
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/proxy"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
+	"github.com/gammazero/workerpool"
 )
 
 // ProxyChecker is the part of proxy.HealthChecker pool checks use, so pool and
@@ -20,11 +23,19 @@ type ProxyChecker interface {
 }
 
 // PoolService manages proxy pools: auto-sync by geo, health checks, rotation state
+// hcResultRecorder is the subset of proxy.ResultWriter used by pool sweeps to
+// persist check results in batches (kind=pool).
+type hcResultRecorder interface {
+	Record(rec proxy.CheckResultRecord)
+	Drain(ctx context.Context)
+}
+
 type PoolService struct {
 	poolRepo  *repository.PoolRepository
 	proxyRepo *repository.ProxyRepository
 	checker   ProxyChecker
 	logger    *logger.Logger
+	hcResults hcResultRecorder
 
 	// per-pool rotation state (roundrobin index, stick counters)
 	mu          sync.Mutex
@@ -33,6 +44,13 @@ type PoolService struct {
 	stickCount  map[int]int       // pool_id -> requests served on current proxy
 	lastCronRun map[int]time.Time // pool_id -> last scheduled health-check run
 	running     map[int]bool      // pool_id -> scheduled health check in flight
+}
+
+// SetHealthCheckResultWriter routes pool-sweep check results through the
+// shared batched result writer. When unset, pool checks persist synchronously
+// (legacy behavior, kept for tests).
+func (ps *PoolService) SetHealthCheckResultWriter(w hcResultRecorder) {
+	ps.hcResults = w
 }
 
 // NewPoolService creates a new PoolService
@@ -189,8 +207,16 @@ func (ps *PoolService) checkProxiesByIDs(ctx context.Context, checkURL string, p
 		return nil
 	}
 
-	if _, err := ps.checker.CheckProxies(ctx, proxies, checkURL, workers, false, nil); err != nil {
-		return err
+	wp := workerpool.New(workers)
+	for _, p := range proxies {
+		p := p
+		wp.Submit(func() {
+			if !ps.tryAcquireCheck(p.ID, "") {
+				return
+			}
+			defer ps.releaseCheck(p.ID, "")
+			ps.checkOneProxy(ctx, p, checkURL)
+		})
 	}
 
 	ps.logger.Info("auto-HC on new pool members completed",
@@ -200,61 +226,217 @@ func (ps *PoolService) checkProxiesByIDs(ctx context.Context, checkURL string, p
 
 // HealthCheckPool runs a scheduled (background) check of a pool's proxies.
 func (ps *PoolService) HealthCheckPool(ctx context.Context, poolID int, checkURL string, workers int) (*models.PoolHealthCheckResult, error) {
-	return ps.HealthCheckPoolWithProgress(ctx, poolID, checkURL, workers, false, nil)
+	return ps.HealthCheckPoolWithProgress(ctx, poolID, checkURL, workers, nil, "")
 }
 
-// HealthCheckPoolWithProgress checks a pool's proxies against checkURL (empty =
-// the pool's URL, then the settings URL), calling progressFn after each one.
-// immediate is true for a check the user started: results apply at once.
+// tryAcquireCheck marks the proxy as in-flight for this job so overlapping
+// bulk jobs skip it (in-flight dedup). The paired release is releaseCheck.
+func (ps *PoolService) tryAcquireCheck(proxyID int, jobID string) bool {
+	acquired, _ := proxy.InFlightCheckDedup().TryAcquire(proxyID, jobID)
+	return acquired
+}
+
+// releaseCheck releases the in-flight slot for the proxy.
+func (ps *PoolService) releaseCheck(proxyID int, jobID string) {
+	proxy.InFlightCheckDedup().Release(proxyID, jobID)
+}
+
+// checkOneProxy performs a single proxy health check against the given URL.
+// Uses a 10 second timeout (enough for alive proxies, fast fail for dead ones).
+func (ps *PoolService) checkOneProxy(ctx context.Context, p *models.Proxy, targetURL string) models.ProxyTestResult {
+	return ps.checkOneProxyTimeout(ctx, p, targetURL, 10*time.Second)
+}
+
+func (ps *PoolService) checkOneProxyTimeout(ctx context.Context, p *models.Proxy, targetURL string, timeout time.Duration) models.ProxyTestResult {
+	start := time.Now()
+	result := models.ProxyTestResult{
+		ID:       p.ID,
+		Address:  p.Address,
+		TestedAt: start,
+	}
+
+	transport, err := proxy.CreateProxyTransport(p)
+	if err != nil {
+		result.Status = "failed"
+		msg := err.Error()
+		result.Error = &msg
+		ps.recordPoolResult(ctx, p.ID, false, msg)
+		return result
+	}
+
+	// Use a fresh context with per-proxy timeout (don't inherit caller's ctx deadline)
+	proxyCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse // don't follow redirects — just 200-399 is enough
+		},
+	}
+	req, err := http.NewRequestWithContext(proxyCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		result.Status = "failed"
+		msg := err.Error()
+		result.Error = &msg
+		ps.recordPoolResult(ctx, p.ID, false, msg)
+		return result
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Rota/1.0)")
+
+	resp, err := client.Do(req)
+	dur := int(time.Since(start).Milliseconds())
+	if err != nil {
+		result.Status = "failed"
+		msg := err.Error()
+		result.Error = &msg
+		ps.recordPoolResult(ctx, p.ID, false, msg)
+		return result
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		result.Status = "active"
+		result.ResponseTime = &dur
+		ps.recordPoolResult(ctx, p.ID, true, "")
+	} else {
+		result.Status = "failed"
+		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		result.Error = &msg
+		ps.recordPoolResult(ctx, p.ID, false, msg)
+	}
+	return result
+}
+
+// drainResults flushes buffered pool check results before a sweep finishes,
+// so the job's finish state reflects every result it produced.
+func (ps *PoolService) drainResults(ctx context.Context) {
+	if ps.hcResults != nil {
+		ps.hcResults.Drain(ctx)
+	}
+}
+
+// recordPoolResult persists one pool-sweep check result. With the batched
+// result writer wired it is enqueued (kind=pool: immediate status semantics);
+// without one it falls back to a direct synchronous status write.
+func (ps *PoolService) recordPoolResult(ctx context.Context, proxyID int, success bool, errMsg string) {
+	if ps.hcResults != nil {
+		ps.hcResults.Record(proxy.CheckResultRecord{
+			ProxyID:   proxyID,
+			Success:   success,
+			LastError: errMsg,
+			Kind:      proxy.KindPool,
+			Timestamp: time.Now(),
+		})
+		return
+	}
+	if success {
+		ps.updateProxyStatus(ctx, proxyID, "active")
+	} else {
+		ps.updateProxyStatus(ctx, proxyID, "failed")
+	}
+}
+
+// updateProxyStatus writes the new status to the DB
+func (ps *PoolService) updateProxyStatus(ctx context.Context, proxyID int, status string) {
+	if _, err := ps.proxyRepo.GetDB().Pool.Exec(ctx,
+		`UPDATE proxies SET status = $1, last_check = NOW(), updated_at = NOW() WHERE id = $2`,
+		status, proxyID); err != nil {
+		ps.logger.Warn("failed to update proxy status",
+			"proxy_id", proxyID, "status", status, "error", err)
+	}
+}
+
+// HealthCheckPoolWithProgress is like HealthCheckPool but calls progressFn after each proxy finishes.
+// progressFn receives (checked_so_far, active_so_far, failed_so_far). jobID
+// identifies this run in the in-flight dedup registry.
 func (ps *PoolService) HealthCheckPoolWithProgress(
 	ctx context.Context,
 	poolID int,
 	checkURL string,
 	workers int,
-	immediate bool,
 	progressFn func(checked, active, failed int),
+	jobID string,
 ) (*models.PoolHealthCheckResult, error) {
 	pool, err := ps.poolRepo.GetByID(ctx, poolID)
 	if err != nil || pool == nil {
 		return nil, fmt.Errorf("pool not found")
 	}
-	if checkURL == "" {
-		checkURL = pool.HealthCheckURL
+
+	url := checkURL
+	if url == "" {
+		url = pool.HealthCheckURL
+	}
+	if workers <= 0 {
+		workers = 20
 	}
 
-	members, err := ps.poolRepo.GetProxies(ctx, poolID)
+	proxies, err := ps.poolRepo.GetProxies(ctx, poolID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pool proxies: %w", err)
 	}
-	proxies := make([]*models.Proxy, len(members))
-	for i := range members {
-		proxies[i] = members[i].ToProxy()
-	}
 
 	startedAt := time.Now()
-	results, err := ps.checker.CheckProxies(ctx, proxies, checkURL, workers, immediate, progressFn)
-	if err != nil {
-		return nil, err
+	wp := workerpool.New(workers)
+
+	var (
+		mu      sync.Mutex
+		results []models.ProxyTestResult
+		checked int
+		active  int
+		failed  int
+		skipped int
+	)
+
+	for _, pp := range proxies {
+		pp := pp
+		wp.Submit(func() {
+			if !ps.tryAcquireCheck(pp.ProxyID, jobID) {
+				mu.Lock()
+				skipped++
+				mu.Unlock()
+				return
+			}
+			defer ps.releaseCheck(pp.ProxyID, jobID)
+			res := ps.checkOneProxyTimeout(ctx, pp.ToProxy(), url, 10*time.Second)
+
+			mu.Lock()
+			results = append(results, res)
+			checked++
+			if res.Status == "active" {
+				active++
+			} else {
+				failed++
+			}
+			c, a, f := checked, active, failed
+			mu.Unlock()
+
+			if progressFn != nil {
+				progressFn(c, a, f)
+			}
+		})
 	}
+	wp.StopWait()
+	ps.drainResults(ctx)
+
 	result := &models.PoolHealthCheckResult{
 		PoolID:     poolID,
 		PoolName:   pool.Name,
-		Checked:    len(results),
+		Checked:    checked,
+		Active:     active,
+		Failed:     failed,
 		Results:    results,
 		StartedAt:  startedAt,
 		FinishedAt: time.Now(),
 	}
-	for _, r := range results {
-		if r.Status == "active" {
-			result.Active++
-		} else {
-			result.Failed++
-		}
-	}
 
 	ps.logger.Info("pool health check done",
 		"pool_id", poolID, "checked", result.Checked,
-		"active", result.Active, "failed", result.Failed, "url", checkURL)
+		"active", result.Active, "failed", result.Failed,
+		"skipped_inflight", skipped,
+		"throughput_per_s", proxy.ChecksPerSecond(checked, time.Since(startedAt)),
+		"url", url)
 	return result, nil
 }
 

@@ -115,7 +115,7 @@ func TestPoolCheckFollowsHealthSettings(t *testing.T) {
 	env.addProxy(t, strings.TrimPrefix(upstream.URL, "http://"), "active")
 	ps := NewPoolService(env.poolRepo, env.proxyRepo, env.checker, logger.New("error"))
 
-	res, err := ps.HealthCheckPoolWithProgress(context.Background(), env.poolID, "http://example.test/", 2, true, nil)
+	res, err := ps.HealthCheckPoolWithProgress(context.Background(), env.poolID, "http://example.test/", 2, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
