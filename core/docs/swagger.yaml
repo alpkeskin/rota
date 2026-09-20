@@ -32,6 +32,18 @@ definitions:
     required:
     - ids
     type: object
+  github_com_alpkeskin_rota_core_internal_models.BulkTestProxyRequest:
+    properties:
+      proxy_ids:
+        items:
+          type: integer
+        minItems: 1
+        type: array
+      workers:
+        type: integer
+    required:
+    - proxy_ids
+    type: object
   github_com_alpkeskin_rota_core_internal_models.ChartDataPoint:
     properties:
       time:
@@ -701,6 +713,10 @@ paths:
         in: query
         name: protocol
         type: string
+      - description: Filter by country (ISO 3166-1 alpha-2)
+        in: query
+        name: country_code
+        type: string
       - description: Sort field
         in: query
         name: sort
@@ -900,6 +916,154 @@ paths:
           schema:
             $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
       summary: Bulk delete proxies
+      tags:
+      - proxies
+  /proxies/cleanup/force:
+    post:
+      description: Enqueue async batched deletion of all failed proxies
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Job already running, or nothing to clean
+          schema:
+            additionalProperties: true
+            type: object
+        "202":
+          description: Job accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "429":
+          description: Health check queue is full
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+      summary: Force cleanup failed proxies
+      tags:
+      - proxies
+  /proxies/cleanup/run:
+    post:
+      description: Synchronously delete dead proxies per cleanup settings
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Cleanup result
+          schema:
+            additionalProperties: true
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+      summary: Run proxy cleanup now
+      tags:
+      - proxies
+  /proxies/test/{job_id}:
+    get:
+      description: Get status of an async proxy test job
+      parameters:
+      - description: Job ID
+        in: path
+        name: job_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Job status
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+      summary: Proxy test job status
+      tags:
+      - proxies
+  /proxies/test/bulk:
+    post:
+      consumes:
+      - application/json
+      description: Enqueue async health check for the given proxy IDs
+      parameters:
+      - description: Proxy IDs to test
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.BulkTestProxyRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Job accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+        "429":
+          description: Health check queue is full
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+      summary: Test selected proxies
+      tags:
+      - proxies
+  /proxies/test/global:
+    post:
+      description: Enqueue async health check for orphan (pool-less) proxies
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Job accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "429":
+          description: Health check queue is full
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+      summary: Test all orphan proxies
+      tags:
+      - proxies
+  /proxies/test/idle:
+    post:
+      description: Enqueue async health check for orphan proxies with status idle
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Job accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "429":
+          description: Health check queue is full
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.ErrorResponse'
+      summary: Test idle orphan proxies
       tags:
       - proxies
   /proxies/export:
