@@ -19,6 +19,7 @@ type MetricsHandler struct {
 	geoProvider      func() *GeoMetrics
 	hcProvider       func() checkstats.Snapshot
 	globalHCProvider func() checkstats.GlobalHealthCheckSnapshot
+	cleanupProvider  func() *checkstats.CleanupMetrics
 }
 
 // NewMetricsHandler creates a new metrics handler. The provider functions are
@@ -28,12 +29,14 @@ func NewMetricsHandler(
 	geoProvider func() *GeoMetrics,
 	hcProvider func() checkstats.Snapshot,
 	globalHCProvider func() checkstats.GlobalHealthCheckSnapshot,
+	cleanupProvider func() *checkstats.CleanupMetrics,
 ) *MetricsHandler {
 	return &MetricsHandler{
 		logger:           log,
 		geoProvider:      geoProvider,
 		hcProvider:       hcProvider,
 		globalHCProvider: globalHCProvider,
+		cleanupProvider:  cleanupProvider,
 	}
 }
 
@@ -60,6 +63,7 @@ type SystemMetrics struct {
 	Geo               *GeoMetrics                           `json:"geo,omitempty"`
 	HealthCheck       *checkstats.Snapshot                  `json:"health_check,omitempty"`
 	GlobalHealthCheck *checkstats.GlobalHealthCheckSnapshot `json:"global_health_check,omitempty"`
+	Cleanup           *checkstats.CleanupMetrics            `json:"cleanup,omitempty"`
 }
 
 // MemoryMetrics represents memory usage metrics
@@ -96,7 +100,7 @@ type RuntimeMetrics struct {
 // GetSystemMetrics retrieves current system metrics
 //
 //	@Summary		System metrics
-//	@Description	Get current system resource metrics (CPU, memory, disk, runtime) plus optional background-pipeline sections (geo)
+//	@Description	Get current system resource metrics (CPU, memory, disk, runtime) plus optional background-pipeline sections (health_check, global_health_check, geo, cleanup)
 //	@Tags			metrics
 //	@Produce		json
 //	@Success		200	{object}	SystemMetrics	"System metrics"
@@ -198,6 +202,9 @@ func (h *MetricsHandler) collectSystemMetrics() *SystemMetrics {
 	if h.globalHCProvider != nil {
 		globalHC := h.globalHCProvider()
 		metrics.GlobalHealthCheck = &globalHC
+	}
+	if h.cleanupProvider != nil {
+		metrics.Cleanup = h.cleanupProvider()
 	}
 
 	return metrics

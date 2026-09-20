@@ -188,6 +188,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		},
 		func() checkstats.Snapshot { return checkstats.BuildSnapshot(services.GetJobStore().QueuePending()) },
 		checkstats.GetGlobalHealthCheckSnapshot,
+		checkstats.GetCleanupMetrics,
 	)
 	documentationHandler := handlers.NewDocumentationHandler()
 	sourceHandler := handlers.NewSourceHandler(sourceRepo, sourceSvc, log)
