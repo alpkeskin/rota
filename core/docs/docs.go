@@ -373,7 +373,7 @@ const docTemplate = `{
         },
         "/metrics/system": {
             "get": {
-                "description": "Get current system resource metrics (CPU, memory, disk, runtime) plus optional background-pipeline sections (geo)",
+                "description": "Get current system resource metrics (CPU, memory, disk, runtime) plus optional background-pipeline sections (health_check, global_health_check, geo, cleanup)",
                 "produces": [
                     "application/json"
                 ],
@@ -1198,6 +1198,182 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "checkstats.CleanupMetrics": {
+            "type": "object",
+            "properties": {
+                "force": {
+                    "$ref": "#/definitions/checkstats.ForceCleanupSnapshot"
+                },
+                "log": {
+                    "$ref": "#/definitions/checkstats.LogCleanupSnapshot"
+                },
+                "proxy": {
+                    "$ref": "#/definitions/checkstats.ProxyCleanupSnapshot"
+                }
+            }
+        },
+        "checkstats.CleanupStatus": {
+            "type": "string",
+            "enum": [
+                "idle",
+                "ok",
+                "error"
+            ],
+            "x-enum-varnames": [
+                "CleanupStatusIdle",
+                "CleanupStatusOK",
+                "CleanupStatusError"
+            ]
+        },
+        "checkstats.ForceCleanupSnapshot": {
+            "type": "object",
+            "properties": {
+                "deleted_proxies": {
+                    "type": "integer"
+                },
+                "last_duration_ms": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_run_at": {
+                    "type": "string"
+                },
+                "last_status": {
+                    "$ref": "#/definitions/checkstats.CleanupStatus"
+                }
+            }
+        },
+        "checkstats.GlobalHealthCheckSnapshot": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "interval_minutes": {
+                    "type": "integer"
+                },
+                "is_running": {
+                    "type": "boolean"
+                },
+                "last_checked_proxies": {
+                    "type": "integer"
+                },
+                "last_duration_ms": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_finished_at": {
+                    "type": "string"
+                },
+                "last_started_at": {
+                    "type": "string"
+                },
+                "last_status": {
+                    "$ref": "#/definitions/checkstats.GlobalHealthCheckStatus"
+                },
+                "next_run_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "checkstats.GlobalHealthCheckStatus": {
+            "type": "string",
+            "enum": [
+                "idle",
+                "ok",
+                "error"
+            ],
+            "x-enum-varnames": [
+                "GlobalHealthCheckStatusIdle",
+                "GlobalHealthCheckStatusOK",
+                "GlobalHealthCheckStatusError"
+            ]
+        },
+        "checkstats.LogCleanupSnapshot": {
+            "type": "object",
+            "properties": {
+                "compression_after_days": {
+                    "type": "integer"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "last_duration_ms": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_run_at": {
+                    "type": "string"
+                },
+                "last_status": {
+                    "$ref": "#/definitions/checkstats.CleanupStatus"
+                },
+                "next_run_at": {
+                    "type": "string"
+                },
+                "retention_days": {
+                    "type": "integer"
+                }
+            }
+        },
+        "checkstats.ProxyCleanupSnapshot": {
+            "type": "object",
+            "properties": {
+                "cleanup_interval_hours": {
+                    "type": "integer"
+                },
+                "deleted_proxies": {
+                    "type": "integer"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "last_duration_ms": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_run_at": {
+                    "type": "string"
+                },
+                "last_status": {
+                    "$ref": "#/definitions/checkstats.CleanupStatus"
+                },
+                "max_failed_days": {
+                    "type": "integer"
+                },
+                "min_success_rate": {
+                    "type": "number"
+                },
+                "next_run_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "checkstats.Snapshot": {
+            "type": "object",
+            "properties": {
+                "checks_last_minute": {
+                    "type": "integer"
+                },
+                "processed_last_10m": {
+                    "type": "integer"
+                },
+                "queue_pending": {
+                    "type": "integer"
+                },
+                "success_percent_1m": {
+                    "type": "number"
+                }
+            }
+        },
         "github_com_alpkeskin_rota_core_internal_models.AuthenticationSettings": {
             "type": "object",
             "properties": {
@@ -1354,11 +1530,23 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "orphan_ttl_minutes": {
-                    "description": "OrphanTTLMinutes excludes orphan proxies checked more recently than now()-TTL from periodic orphan sweeps (0 disables the filter).",
+                    "description": "OrphanTTLMinutes excludes orphan proxies checked more recently than\nnow()-TTL from periodic orphan sweeps (0 disables the filter).",
                     "type": "integer"
                 },
                 "status": {
                     "type": "integer"
+                },
+                "strategy": {
+                    "description": "Strategy selects how the health-check response body is validated after\nthe status-code check (see Strategy* constants). Empty normalizes to\nStrategyIP when settings are loaded, so the default is \"body must\ncontain an IP\" — catches proxies that answer the check URL with a valid\nstatus code but junk body (captive-portal HTML, login pages).",
+                    "type": "string"
+                },
+                "strategy_value": {
+                    "description": "StrategyValue is the value for the StrategyContains / StrategyRegex\nstrategies (substring / Go regex); unused by the other strategies.",
+                    "type": "string"
+                },
+                "strict_tls": {
+                    "description": "Enable real TLS certificate validation during health checks",
+                    "type": "boolean"
                 },
                 "timeout": {
                     "type": "integer"
@@ -1833,6 +2021,9 @@ const docTemplate = `{
         "internal_api_handlers.SystemMetrics": {
             "type": "object",
             "properties": {
+                "cleanup": {
+                    "$ref": "#/definitions/checkstats.CleanupMetrics"
+                },
                 "cpu": {
                     "$ref": "#/definitions/internal_api_handlers.CPUMetrics"
                 },
@@ -1841,6 +2032,12 @@ const docTemplate = `{
                 },
                 "geo": {
                     "$ref": "#/definitions/internal_api_handlers.GeoMetrics"
+                },
+                "global_health_check": {
+                    "$ref": "#/definitions/checkstats.GlobalHealthCheckSnapshot"
+                },
+                "health_check": {
+                    "$ref": "#/definitions/checkstats.Snapshot"
                 },
                 "memory": {
                     "$ref": "#/definitions/internal_api_handlers.MemoryMetrics"
