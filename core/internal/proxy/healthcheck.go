@@ -45,6 +45,177 @@ func (h *HealthChecker) setSettings(settings *models.HealthCheckSettings) {
 	h.settings = settings
 }
 
+// BodyStrategy returns the configured health-check body-validation strategy
+// from the cached settings (empty strategy normalizes to the built-in IP
+// check). Safe for concurrent use; used by pool sweeps to apply the same
+// body validation as CheckProxy.
+func (h *HealthChecker) BodyStrategy() BodyStrategy {
+	settings := h.getSettings()
+	if settings == nil {
+		return BodyStrategy{Strategy: models.StrategyIP}
+	}
+	return BodyStrategy{Strategy: settings.Strategy, Value: settings.StrategyValue}.Normalize()
+}
+
+// loadSettings reads the health-check settings from the repository and caches
+// them under the lock (AUD-8).
+func (h *HealthChecker) loadSettings(ctx context.Context) (*models.HealthCheckSettings, error) {
+	all, err := h.settingsRepo.GetAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load settings: %w", err)
+	}
+	settings := &all.HealthCheck
+	h.setSettings(settings)
+	return settings, nil
+}
+
+// lastCheckTTLCond returns the shared SQL fragment restricting a sweep to
+// proxies that were never checked (last_check IS NULL) or whose last check is
+// older than ttlMinutes. It returns an empty string when ttlMinutes <= 0,
+// disabling the filter. The value is inlined: it is an int from validated
+// settings (0-10080), never user input.
+func lastCheckTTLCond(ttlMinutes int) string {
+	if ttlMinutes <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("(p.last_check IS NULL OR p.last_check < NOW() - (%d * INTERVAL '1 minute'))", ttlMinutes)
+}
+
+// proxySelectColumns is the standard 14-column proxy projection shared by the
+// bulk health-check queries.
+const proxySelectColumns = `
+		id, address, protocol, username, password, status,
+		requests, successful_requests, failed_requests,
+		avg_response_time, last_check, last_error, created_at, updated_at
+`
+
+// scanProxyRows scans the proxySelectColumns projection into Proxy models.
+func scanProxyRows(rows pgx.Rows) ([]*models.Proxy, error) {
+	proxies := make([]*models.Proxy, 0)
+	for rows.Next() {
+		var p models.Proxy
+		if err := rows.Scan(
+			&p.ID, &p.Address, &p.Protocol, &p.Username, &p.Password, &p.Status,
+			&p.Requests, &p.SuccessfulRequests, &p.FailedRequests,
+			&p.AvgResponseTime, &p.LastCheck, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan proxy: %w", err)
+		}
+		proxies = append(proxies, &p)
+	}
+	return proxies, rows.Err()
+}
+
+// runCheckedBatches streams proxies through load (keyset batches) and checks
+// each batch concurrently on a shared worker pool, waiting for a batch to
+// finish before fetching the next one. onProgress receives cumulative
+// (checked, active, failed) totals after every proxy. A proxy already being
+// checked by another in-flight job is skipped (in-flight dedup): no duplicate
+// network check, no result, and it does not count toward progress.
+// dedupRegistry returns the in-flight registry for this checker (falling back
+// to the process-wide one when a test constructs the checker directly).
+func (h *HealthChecker) dedupRegistry() *CheckDedup {
+	if h.dedup != nil {
+		return h.dedup
+	}
+	return globalCheckDedup
+}
+
+func (h *HealthChecker) runCheckedBatches(
+	ctx context.Context,
+	load func(ctx context.Context, lastID int) ([]*models.Proxy, error),
+	onProgress func(checked, active, failed int),
+	immediate bool,
+	workers int,
+	logLabel string,
+	jobID string,
+) ([]models.ProxyTestResult, int, error) {
+	check := h.CheckProxy
+	if h.checkFn != nil {
+		check = h.checkFn
+	}
+
+	wp := workerpool.New(workers)
+	defer wp.StopWait()
+
+	// Progress counters are atomic: workers update them lock-free, keeping the
+	// per-check mutex off the hot path. The results slice still needs a mutex
+	// (append is not atomic).
+	var (
+		resultsMu sync.Mutex
+		results   []models.ProxyTestResult
+		checked   atomic.Int64
+		active    atomic.Int64
+		failed    atomic.Int64
+		skipped   atomic.Int64
+	)
+
+	lastID := 0
+	for {
+		batch, err := load(ctx, lastID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+
+		var batchWG sync.WaitGroup
+		for _, p := range batch {
+			batchWG.Add(1)
+			p := p
+			wp.Submit(func() {
+				defer batchWG.Done()
+				dedup := h.dedupRegistry()
+				acquired, _ := dedup.TryAcquire(p.ID, jobID)
+				if !acquired {
+					skipped.Add(1)
+					return
+				}
+				defer dedup.Release(p.ID, jobID)
+				result, err := check(ctx, p, immediate)
+				if err != nil {
+					h.logger.Error(logLabel+" error",
+						"proxy_id", p.ID,
+						"proxy_address", p.Address,
+						"error", err,
+					)
+					errMsg := err.Error()
+					resultsMu.Lock()
+					results = append(results, models.ProxyTestResult{
+						ID: p.ID, Address: p.Address, Status: "failed",
+						TestedAt: time.Now(), Error: &errMsg,
+					})
+					resultsMu.Unlock()
+					failed.Add(1)
+				} else {
+					resultsMu.Lock()
+					results = append(results, *result)
+					resultsMu.Unlock()
+					if result.Status == "active" {
+						active.Add(1)
+					} else {
+						failed.Add(1)
+					}
+				}
+				checked.Add(1)
+				if onProgress != nil {
+					onProgress(int(checked.Load()), int(active.Load()), int(failed.Load()))
+				}
+			})
+		}
+
+		lastID = batch[len(batch)-1].ID
+		batchWG.Wait()
+
+		if len(batch) < hcBatchSize {
+			break
+		}
+	}
+
+	return results, int(skipped.Load()), nil
+}
+
 // NewHealthChecker creates a new health checker
 func NewHealthChecker(
 	proxyRepo *repository.ProxyRepository,
@@ -193,6 +364,29 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 		h.persistCheckResult(ctx, proxy.ID, false, errMsg, duration, immediate)
 
 		return result, nil
+	}
+
+	// Validate the response body per the configured strategy: catches proxies
+	// that answer the check URL with a valid status code but junk
+	// (captive-portal HTML, login pages, error bodies) instead of the
+	// expected payload. The status strategy skips body reading entirely.
+	bodyStrategy := BodyStrategy{Strategy: settings.Strategy, Value: settings.StrategyValue}.Normalize()
+	if bodyStrategy.Strategy != models.StrategyStatus {
+		body, err := ReadHCBody(resp.Body)
+		if err != nil {
+			result.Status = "failed"
+			errMsg := fmt.Sprintf("failed to read response body: %v", err)
+			result.Error = &errMsg
+			h.persistCheckResult(ctx, proxy.ID, false, errMsg, int(time.Since(startTime).Milliseconds()), immediate)
+			return result, nil
+		}
+		if err := bodyStrategy.Validate(body); err != nil {
+			result.Status = "failed"
+			errMsg := err.Error()
+			result.Error = &errMsg
+			h.persistCheckResult(ctx, proxy.ID, false, errMsg, int(time.Since(startTime).Milliseconds()), immediate)
+			return result, nil
+		}
 	}
 
 	// Success!
