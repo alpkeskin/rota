@@ -336,9 +336,100 @@ func (s *HCJobStore) ListByKind(kind HCJobKind) []*HCJob {
 	return out
 }
 
+<<<<<<< HEAD
 // consume pulls job ids off the queue and runs them. A panic in the consumer
 // itself is recovered (logged) so the runConsumerLoop restart path takes over.
 func (s *HCJobStore) consume(ctx context.Context) {
+=======
+// FindActiveCovering returns the most recent pending/running proxy job whose
+// ProxyIDs cover every requested id, for the bulk "test selected" guard: a
+// repeat request for a subset of an in-flight selection returns the existing
+// job instead of queueing a duplicate sweep.
+func (s *HCJobStore) FindActiveCovering(proxyIDs []int) (*HCJob, bool) {
+	if len(proxyIDs) == 0 {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var best *HCJob
+	for _, j := range s.jobs {
+		if j.Kind != HCJobKindProxy {
+			continue
+		}
+		if j.Status != HCJobPending && j.Status != HCJobRunning {
+			continue
+		}
+		if best != nil && !j.StartedAt.After(best.StartedAt) {
+			continue
+		}
+		if idsCover(j.ProxyIDs, proxyIDs) {
+			best = j
+		}
+	}
+	return best, best != nil
+}
+
+// idsCover reports whether have contains every id in want.
+func idsCover(have, want []int) bool {
+	set := make(map[int]struct{}, len(have))
+	for _, id := range have {
+		set[id] = struct{}{}
+	}
+	for _, id := range want {
+		if _, ok := set[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// FindActiveByKind returns the most recent pending/running job of the given
+// kind, for in-flight guards (e.g. rejecting a second force cleanup while one
+// is already queued/running).
+func (s *HCJobStore) FindActiveByKind(kind HCJobKind) (*HCJob, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var best *HCJob
+	for _, j := range s.jobs {
+		if j.Kind != kind {
+			continue
+		}
+		if j.Status != HCJobPending && j.Status != HCJobRunning {
+			continue
+		}
+		if best == nil || j.StartedAt.After(best.StartedAt) {
+			best = j
+		}
+	}
+	return best, best != nil
+}
+
+// FindActivePoolJob returns the most recent pending/running pool job for
+// poolID, for the pool sweep guard: a repeat trigger for the same pool
+// returns the existing job instead of queueing a duplicate sweep.
+func (s *HCJobStore) FindActivePoolJob(poolID int) (*HCJob, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var best *HCJob
+	for _, j := range s.jobs {
+		if j.Kind != HCJobKindPool || j.PoolID != poolID {
+			continue
+		}
+		if j.Status != HCJobPending && j.Status != HCJobRunning {
+			continue
+		}
+		if best == nil || j.StartedAt.After(best.StartedAt) {
+			best = j
+		}
+	}
+	return best, best != nil
+}
+
+// consume pulls job ids off the priority queue and runs them, taking only
+// items of this consumer's class. A panic in the consumer itself is recovered
+// (logged) so the runConsumerLoop restart path takes over.
+func (s *HCJobStore) consume(ctx context.Context, class hcConsumerClass) {
+>>>>>>> d717189 (fix(core): return in-flight pool/orphan/idle health check job on repeat trigger instead of queueing a duplicate)
 	defer func() {
 		if r := recover(); r != nil {
 			if s.logger != nil {
@@ -412,6 +503,11 @@ func RunPoolHealthCheckAsync(
 	workers int,
 ) (*HCJob, error) {
 	store := GetJobStore()
+	// Pool sweep guard: a repeat trigger for the same pool returns the
+	// existing pending/running job instead of queueing a duplicate sweep.
+	if existing, ok := store.FindActivePoolJob(poolID); ok {
+		return existing, nil
+	}
 	if poolName == "" {
 		poolName = fmt.Sprintf("Pool #%d", poolID)
 	}
@@ -463,6 +559,12 @@ func RunPoolHealthCheckAsync(
 // accounting (periodic scheduler).
 func RunOrphanHealthCheckAsync(ctx context.Context, hc orphanChecker, immediate bool) (*HCJob, error) {
 	store := GetJobStore()
+	// Orphan sweep guard: at most one orphan sweep in flight — a repeat
+	// trigger (manual API call or scheduler tick) returns the existing
+	// pending/running job instead of queueing a duplicate.
+	if existing, ok := store.FindActiveByKind(HCJobKindOrphan); ok {
+		return existing, nil
+	}
 	total := 0
 	if counter, ok := hc.(orphanCounter); ok {
 		if count, err := counter.CountOrphanProxies(ctx); err == nil {
@@ -521,6 +623,10 @@ func RunOrphanHealthCheckAsync(ctx context.Context, hc orphanChecker, immediate 
 // status idle. immediate follows the same semantics as RunOrphanHealthCheckAsync.
 func RunIdleOrphanHealthCheckAsync(ctx context.Context, hc idleOrphanCheckerWithProgress, immediate bool) (*HCJob, error) {
 	store := GetJobStore()
+	// Idle sweep guard: same single-in-flight rule as the orphan sweep.
+	if existing, ok := store.FindActiveByKind(HCJobKindIdle); ok {
+		return existing, nil
+	}
 	total := 0
 	if counter, ok := hc.(idleOrphanCounter); ok {
 		if count, err := counter.CountOrphanIdleProxies(ctx); err == nil {

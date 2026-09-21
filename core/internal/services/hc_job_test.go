@@ -140,3 +140,232 @@ func TestHCJobStore_queuePending(t *testing.T) {
 		t.Fatalf("QueuePending = %d, want 25", got)
 	}
 }
+<<<<<<< HEAD
+=======
+
+func TestHCJobStore_FindActivePoolJob(t *testing.T) {
+	store := newHCJobStore(8)
+	now := time.Now()
+
+	store.mu.Lock()
+	store.jobs["done"] = &HCJob{ID: "done", Kind: HCJobKindPool, PoolID: 7, Status: HCJobDone, StartedAt: now.Add(3 * time.Minute)}
+	store.jobs["running"] = &HCJob{ID: "running", Kind: HCJobKindPool, PoolID: 7, Status: HCJobRunning, StartedAt: now}
+	store.jobs["other-pool"] = &HCJob{ID: "other-pool", Kind: HCJobKindPool, PoolID: 8, Status: HCJobRunning, StartedAt: now.Add(4 * time.Minute)}
+	store.mu.Unlock()
+
+	if j, ok := store.FindActivePoolJob(7); !ok || j.ID != "running" {
+		t.Fatalf("FindActivePoolJob(7) = (%v, %v), want the running job", j, ok)
+	}
+
+	// A newer pending job for the same pool takes precedence.
+	store.mu.Lock()
+	store.jobs["pending"] = &HCJob{ID: "pending", Kind: HCJobKindPool, PoolID: 7, Status: HCJobPending, StartedAt: now.Add(5 * time.Minute)}
+	store.mu.Unlock()
+
+	if j, ok := store.FindActivePoolJob(7); !ok || j.ID != "pending" {
+		t.Fatalf("FindActivePoolJob(7) = (%v, %v), want the newest pending job", j, ok)
+	}
+
+	// A running job for a different pool is returned for that pool.
+	if j, ok := store.FindActivePoolJob(8); !ok || j.ID != "other-pool" {
+		t.Fatalf("FindActivePoolJob(8) = (%v, %v), want the other pool's job", j, ok)
+	}
+
+	// No active job for pool 9.
+	if _, ok := store.FindActivePoolJob(9); ok {
+		t.Fatal("FindActivePoolJob(9) found a job, want none")
+	}
+}
+
+// fakeOrphanChecker is a scripted orphanChecker for unit tests.
+type fakeOrphanChecker struct {
+	calls atomic.Int32
+}
+
+func (f *fakeOrphanChecker) CheckAllProxies(ctx context.Context) ([]models.ProxyTestResult, error) {
+	f.calls.Add(1)
+	return nil, nil
+}
+
+// fakeIdleChecker is a scripted idleOrphanCheckerWithProgress for unit tests.
+type fakeIdleChecker struct {
+	calls atomic.Int32
+}
+
+func (f *fakeIdleChecker) CheckOrphanIdleProxiesWithProgress(
+	ctx context.Context,
+	onProgress func(checked, active, failed int),
+	immediate bool,
+	jobID string,
+) ([]models.ProxyTestResult, error) {
+	f.calls.Add(1)
+	return nil, nil
+}
+
+// TestRunPoolHealthCheckAsync_Dedup verifies the pool sweep guard: with an
+// in-flight pool job, a repeat trigger for the same pool returns it instead
+// of queueing a duplicate sweep.
+func TestRunPoolHealthCheckAsync_Dedup(t *testing.T) {
+	ensureGlobalJobStoreQueue(t)
+	store := GetJobStore()
+
+	store.mu.Lock()
+	store.jobs["existing-pool"] = &HCJob{ID: "existing-pool", Kind: HCJobKindPool, PoolID: 7,
+		PoolName: "p7", Status: HCJobRunning, StartedAt: time.Now()}
+	store.mu.Unlock()
+	t.Cleanup(func() {
+		store.Update("existing-pool", func(j *HCJob) { j.Status = HCJobDone })
+	})
+
+	job, err := RunPoolHealthCheckAsync(context.Background(), nil, 7, "p7", "", 0)
+	if err != nil {
+		t.Fatalf("RunPoolHealthCheckAsync: %v", err)
+	}
+	if job.ID != "existing-pool" {
+		t.Fatalf("job = %s, want the existing job (no duplicate queued)", job.ID)
+	}
+	if jobs := store.ListByPool(7); len(jobs) != 1 {
+		t.Fatalf("pool 7 jobs = %d, want 1", len(jobs))
+	}
+}
+
+// TestRunOrphanHealthCheckAsync_Dedup verifies the orphan sweep guard: a
+// repeat trigger returns the in-flight orphan job instead of queueing a
+// duplicate sweep.
+func TestRunOrphanHealthCheckAsync_Dedup(t *testing.T) {
+	ensureGlobalJobStoreQueue(t)
+	store := GetJobStore()
+	fake := &fakeOrphanChecker{}
+
+	first, err := RunOrphanHealthCheckAsync(context.Background(), fake, true)
+	if err != nil {
+		t.Fatalf("first RunOrphanHealthCheckAsync: %v", err)
+	}
+	second, err := RunOrphanHealthCheckAsync(context.Background(), fake, true)
+	if err != nil {
+		t.Fatalf("second RunOrphanHealthCheckAsync: %v", err)
+	}
+	if first.ID != second.ID {
+		t.Fatalf("second trigger returned job %s, want the in-flight job %s", second.ID, first.ID)
+	}
+	active := 0
+	for _, j := range store.ListByKind(HCJobKindOrphan) {
+		if j.Status == HCJobPending || j.Status == HCJobRunning {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Fatalf("active orphan jobs = %d, want 1 (no duplicate queued)", active)
+	}
+	t.Cleanup(func() {
+		store.Update(first.ID, func(j *HCJob) { j.Status = HCJobDone })
+	})
+}
+
+// TestRunIdleOrphanHealthCheckAsync_Dedup verifies the idle sweep guard: a
+// repeat trigger returns the in-flight idle job instead of queueing a
+// duplicate sweep.
+func TestRunIdleOrphanHealthCheckAsync_Dedup(t *testing.T) {
+	ensureGlobalJobStoreQueue(t)
+	store := GetJobStore()
+	fake := &fakeIdleChecker{}
+
+	first, err := RunIdleOrphanHealthCheckAsync(context.Background(), fake, true)
+	if err != nil {
+		t.Fatalf("first RunIdleOrphanHealthCheckAsync: %v", err)
+	}
+	second, err := RunIdleOrphanHealthCheckAsync(context.Background(), fake, true)
+	if err != nil {
+		t.Fatalf("second RunIdleOrphanHealthCheckAsync: %v", err)
+	}
+	if first.ID != second.ID {
+		t.Fatalf("second trigger returned job %s, want the in-flight job %s", second.ID, first.ID)
+	}
+	active := 0
+	for _, j := range store.ListByKind(HCJobKindIdle) {
+		if j.Status == HCJobPending || j.Status == HCJobRunning {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Fatalf("active idle jobs = %d, want 1 (no duplicate queued)", active)
+	}
+	t.Cleanup(func() {
+		store.Update(first.ID, func(j *HCJob) { j.Status = HCJobDone })
+	})
+}
+
+// fakeProxyIDsChecker is a scripted proxyIDsCheckerWithProgress for unit tests.
+type fakeProxyIDsChecker struct {
+	results []models.ProxyTestResult
+	err     error
+	calls   atomic.Int32
+}
+
+func (f *fakeProxyIDsChecker) CheckProxiesWithProgress(
+	ctx context.Context,
+	proxyIDs []int,
+	onProgress func(checked, active, failed int),
+	immediate bool,
+	jobID string,
+) ([]models.ProxyTestResult, error) {
+	f.calls.Add(1)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.results, nil
+}
+
+// TestRunProxyHealthCheckAsync verifies the bulk "test selected" job: it is
+// created with kind=proxy, the selected ids, and a default worker count; the
+// runner applies the checker results and finishes the job done.
+func TestRunProxyHealthCheckAsync(t *testing.T) {
+	// RunProxyHealthCheckAsync enqueues on the global store; give it a queue.
+	ensureGlobalJobStoreQueue(t)
+	store := GetJobStore()
+
+	fake := &fakeProxyIDsChecker{results: []models.ProxyTestResult{
+		{ID: 1, Status: "active"},
+		{ID: 2, Status: "active"},
+		{ID: 3, Status: "failed"},
+	}}
+
+	job, err := RunProxyHealthCheckAsync(context.Background(), fake, []int{1, 2, 3}, 0)
+	if err != nil {
+		t.Fatalf("RunProxyHealthCheckAsync: %v", err)
+	}
+	if job.Kind != HCJobKindProxy {
+		t.Fatalf("job kind = %s, want proxy", job.Kind)
+	}
+	if job.Total != 3 {
+		t.Fatalf("job total = %d, want 3", job.Total)
+	}
+	if len(job.ProxyIDs) != 3 {
+		t.Fatalf("job proxy_ids = %v, want 3 ids", job.ProxyIDs)
+	}
+	if job.Workers != 20 {
+		t.Fatalf("job workers = %d, want default 20", job.Workers)
+	}
+
+	// Run the runner directly (deterministic; the queue consumer may also run
+	// it, which is harmless for a scripted fake).
+	job.run(store, job)
+
+	got, ok := store.Get(job.ID)
+	if !ok {
+		t.Fatal("job not found after run")
+	}
+	if got.Status != HCJobDone {
+		t.Fatalf("status = %s, want done (error: %s)", got.Status, got.Error)
+	}
+	if got.Active != 2 || got.Failed != 1 {
+		t.Fatalf("active/failed = %d/%d, want 2/1", got.Active, got.Failed)
+	}
+	if got.Progress != 3 || got.Total != 3 {
+		t.Fatalf("progress/total = %d/%d, want 3/3", got.Progress, got.Total)
+	}
+	if fake.calls.Load() == 0 {
+		t.Fatal("checker was never called")
+	}
+}
+>>>>>>> d717189 (fix(core): return in-flight pool/orphan/idle health check job on repeat trigger instead of queueing a duplicate)
