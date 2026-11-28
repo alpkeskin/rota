@@ -102,6 +102,26 @@ func TestParseProxyLine(t *testing.T) {
 			},
 		},
 
+		// ── NEW: host:port:meta — trailing segment ignored ─────────
+		{
+			name: "ip:port:country suffix is dropped",
+			line: "1.2.3.4:8080:RU",
+			ok:   true,
+			want: parsedProxy{address: "1.2.3.4:8080"},
+		},
+		{
+			name: "scheme + ip:port:country suffix is dropped",
+			line: "http://1.2.3.4:8080:Russia",
+			ok:   true,
+			want: parsedProxy{address: "1.2.3.4:8080", protocol: "http"},
+		},
+		{
+			name: "ip:port: with empty suffix",
+			line: "1.2.3.4:8080:",
+			ok:   true,
+			want: parsedProxy{address: "1.2.3.4:8080"},
+		},
+
 		// ── rejections / fallthrough ───────────────────────────────
 		{name: "empty", line: "", ok: false},
 		{name: "comment", line: "# 1.2.3.4:8080", ok: false},
