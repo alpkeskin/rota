@@ -23,12 +23,13 @@ type ProxyPool struct {
 	UpdatedAt          time.Time   `json:"updated_at"`
 
 	// Computed fields (not stored)
-	TotalProxies  int         `json:"total_proxies"`
-	ActiveProxies int         `json:"active_proxies"`
-	FailedProxies int         `json:"failed_proxies"`
-	GeoFilters    []GeoFilter `json:"geo_filters,omitempty"`
-	ISPFilters    []string    `json:"isp_filters,omitempty"`
-	TagFilters    []string    `json:"tag_filters,omitempty"`
+	TotalProxies    int         `json:"total_proxies"`
+	ActiveProxies   int         `json:"active_proxies"`
+	FailedProxies   int         `json:"failed_proxies"`
+	GeoFilters      []GeoFilter `json:"geo_filters,omitempty"`
+	ISPFilters      []string    `json:"isp_filters,omitempty"`
+	TagFilters      []string    `json:"tag_filters,omitempty"`
+	ProtocolFilters []string    `json:"protocol_filters,omitempty"`
 }
 
 // PoolAlertRule defines a webhook alert for a pool when active proxies drop below threshold
@@ -134,9 +135,10 @@ type CreatePoolRequest struct {
 	CountryCode        *string     `json:"country_code,omitempty"`
 	RegionName         *string     `json:"region_name,omitempty"`
 	CityName           *string     `json:"city_name,omitempty"`
-	GeoFilters         []GeoFilter `json:"geo_filters,omitempty"` // multi-location
-	ISPFilters         []string    `json:"isp_filters,omitempty"` // ISP name substrings
-	TagFilters         []string    `json:"tag_filters,omitempty"` // proxy tags (AND logic)
+	GeoFilters         []GeoFilter `json:"geo_filters,omitempty"`                                                                       // multi-location
+	ISPFilters         []string    `json:"isp_filters,omitempty"`                                                                       // ISP name substrings
+	TagFilters         []string    `json:"tag_filters,omitempty"`                                                                       // proxy tags (AND logic)
+	ProtocolFilters    []string    `json:"protocol_filters,omitempty" validate:"omitempty,dive,oneof=http https socks4 socks4a socks5"` // allowed protocols (cross-cutting restriction)
 	RotationMethod     string      `json:"rotation_method" validate:"required,oneof=roundrobin random stick"`
 	StickCount         int         `json:"stick_count"     validate:"min=1"`
 	HealthCheckURL     string      `json:"health_check_url"`
@@ -155,9 +157,10 @@ type UpdatePoolRequest struct {
 	CountryCode        *string     `json:"country_code"`
 	RegionName         *string     `json:"region_name"`
 	CityName           *string     `json:"city_name"`
-	GeoFilters         []GeoFilter `json:"geo_filters"` // replaces filters when provided
-	ISPFilters         []string    `json:"isp_filters"` // replaces ISP filters
-	TagFilters         []string    `json:"tag_filters"` // replaces tag filters
+	GeoFilters         []GeoFilter `json:"geo_filters"`                                                                       // replaces filters when provided
+	ISPFilters         []string    `json:"isp_filters"`                                                                       // replaces ISP filters
+	TagFilters         []string    `json:"tag_filters"`                                                                       // replaces tag filters
+	ProtocolFilters    []string    `json:"protocol_filters" validate:"omitempty,dive,oneof=http https socks4 socks4a socks5"` // replaces protocol filters
 	RotationMethod     string      `json:"rotation_method" validate:"omitempty,oneof=roundrobin random stick"`
 	StickCount         int         `json:"stick_count"     validate:"omitempty,min=1"`
 	HealthCheckURL     string      `json:"health_check_url"`
