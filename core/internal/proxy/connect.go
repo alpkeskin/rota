@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -10,6 +12,11 @@ import (
 	"github.com/alpkeskin/rota/core/internal/models"
 	proxyDialer "golang.org/x/net/proxy"
 )
+
+// connectMinTimeout is the minimum upstream dial/handshake timeout enforced by
+// connectViaHTTPStandalone, so a low rotation timeout can't make every CONNECT
+// attempt fail instantly.
+const connectMinTimeout = 30 * time.Second
 
 // connectViaSocks5 dials host through a SOCKS5 proxy.
 func connectViaSocks5(p *models.Proxy, host string) (net.Conn, error) {
@@ -32,10 +39,19 @@ func connectViaSocks5(p *models.Proxy, host string) (net.Conn, error) {
 	return conn, nil
 }
 
-// connectViaHTTPStandalone sends a CONNECT request to an HTTP proxy.
+// connectViaHTTPStandalone dials an upstream proxy and opens a CONNECT tunnel to
+// host through it. It is the single implementation shared by the pool-chain
+// path and the legacy global-pool handler path.
+//
+// For protocol "https" the upstream connection is wrapped in TLS first and the
+// CONNECT request is sent inside that channel — the same behavior as
+// CreateProxyTransport (Go's http.Transport wraps https:// proxy URLs in TLS
+// before issuing CONNECT). Sending a plaintext CONNECT to a TLS-only upstream
+// makes it reject the bytes, which surfaced as 502s for the whole
+// https-protocol fleet.
 func connectViaHTTPStandalone(p *models.Proxy, host string, timeout time.Duration) (net.Conn, error) {
-	if timeout < 30*time.Second {
-		timeout = 30 * time.Second
+	if timeout < connectMinTimeout {
+		timeout = connectMinTimeout
 	}
 
 	conn, err := net.DialTimeout("tcp", p.Address, timeout)
@@ -44,6 +60,23 @@ func connectViaHTTPStandalone(p *models.Proxy, host string, timeout time.Duratio
 	}
 
 	_ = conn.SetDeadline(time.Now().Add(timeout))
+
+	if p.Protocol == "https" {
+		serverName := p.Address
+		if h, _, splitErr := net.SplitHostPort(p.Address); splitErr == nil {
+			serverName = h
+		}
+		tlsConn := tls.Client(conn, &tls.Config{
+			InsecureSkipVerify: true,
+			ServerName:         serverName,
+			MinVersion:         tls.VersionTLS10,
+		})
+		if err := tlsConn.HandshakeContext(context.Background()); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("tls handshake with https proxy %s: %w", p.Address, err)
+		}
+		conn = tlsConn
+	}
 
 	req := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n", host, host)
 	if p.Username != nil && *p.Username != "" {
@@ -66,7 +99,10 @@ func connectViaHTTPStandalone(p *models.Proxy, host string, timeout time.Duratio
 		conn.Close()
 		return nil, fmt.Errorf("read CONNECT response from %s: %w", p.Address, err)
 	}
-	if !strings.Contains(line, "200") {
+
+	// Parse status: "HTTP/1.x 200 ..."
+	parts := strings.SplitN(strings.TrimSpace(line), " ", 3)
+	if len(parts) < 2 || parts[1] != "200" {
 		conn.Close()
 		return nil, fmt.Errorf("CONNECT to %s rejected: %s", p.Address, line)
 	}

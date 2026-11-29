@@ -133,6 +133,14 @@ func (h *PoolHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Protocol filters
+	if len(req.ProtocolFilters) > 0 {
+		if err := h.poolRepo.SetProtocolFilters(r.Context(), pool.ID, req.ProtocolFilters); err != nil {
+			h.logger.Error("failed to set protocol filters", "pool_id", pool.ID, "error", err)
+			http.Error(w, `{"error":"failed to persist protocol filters"}`, http.StatusInternalServerError)
+			return
+		}
+	}
 
 	// Always sync immediately after creation so pool is populated right away
 	syncCount, syncErr := h.poolSvc.SyncPool(r.Context(), pool.ID)
@@ -149,6 +157,7 @@ func (h *PoolHandler) Create(w http.ResponseWriter, r *http.Request) {
 	pool.GeoFilters = filters
 	pool.ISPFilters = req.ISPFilters
 	pool.TagFilters = req.TagFilters
+	pool.ProtocolFilters = req.ProtocolFilters
 	writeJSON(w, http.StatusCreated, pool)
 }
 
@@ -202,6 +211,16 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 		pool.TagFilters = req.TagFilters
 		filtersUpdated = true
 	}
+	// Update protocol filters if provided
+	if req.ProtocolFilters != nil {
+		if err := h.poolRepo.SetProtocolFilters(r.Context(), id, req.ProtocolFilters); err != nil {
+			h.logger.Error("failed to update protocol filters", "pool_id", id, "error", err)
+			http.Error(w, `{"error":"failed to persist protocol filters"}`, http.StatusInternalServerError)
+			return
+		}
+		pool.ProtocolFilters = req.ProtocolFilters
+		filtersUpdated = true
+	}
 
 	if filtersUpdated {
 		// Re-sync immediately
@@ -213,6 +232,7 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 			pool.GeoFilters = req.GeoFilters
 			pool.ISPFilters = req.ISPFilters
 			pool.TagFilters = req.TagFilters
+			pool.ProtocolFilters = req.ProtocolFilters
 		}
 	}
 

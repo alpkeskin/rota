@@ -13,10 +13,11 @@ import (
 // PoolSelector selects a proxy from a specific pool using the pool's rotation strategy.
 // It keeps in-memory state (round-robin index, stick counters) per pool instance.
 type PoolSelector struct {
-	db     *database.DB
-	poolID int
-	method string // roundrobin | random | stick
-	stick  int    // stick_count
+	db        *database.DB
+	poolID    int
+	method    string   // roundrobin | random | stick
+	stick     int      // stick_count
+	protocols []string // protocol filter; empty = no restriction
 
 	mu          sync.Mutex
 	proxies     []*models.Proxy
@@ -28,16 +29,19 @@ type PoolSelector struct {
 // NewPoolSelector creates a PoolSelector for the given pool.
 func NewPoolSelector(db *database.DB, pool models.ProxyPool) *PoolSelector {
 	return &PoolSelector{
-		db:     db,
-		poolID: pool.ID,
-		method: pool.RotationMethod,
-		stick:  pool.StickCount,
+		db:        db,
+		poolID:    pool.ID,
+		method:    pool.RotationMethod,
+		stick:     pool.StickCount,
+		protocols: pool.ProtocolFilters,
 	}
 }
 
-// Refresh reloads only active/idle proxies that belong to this pool.
+// Refresh reloads only active/idle proxies that belong to this pool. A
+// non-empty protocol filter restricts the candidate list to those protocols,
+// keeping the selector consistent with SyncPoolByFilters even between syncs.
 func (ps *PoolSelector) Refresh(ctx context.Context) error {
-	rows, err := ps.db.Pool.Query(ctx, `
+	query := `
 		SELECT p.id, p.address, p.protocol, p.username, p.password,
 		       p.status, p.requests, p.successful_requests, p.failed_requests,
 		       p.avg_response_time, p.last_check, p.last_error, p.created_at, p.updated_at
@@ -45,8 +49,15 @@ func (ps *PoolSelector) Refresh(ctx context.Context) error {
 		JOIN pool_proxies pp ON pp.proxy_id = p.id
 		WHERE pp.pool_id = $1
 		  AND p.status IN ('active', 'idle')
-		ORDER BY p.id
-	`, ps.poolID)
+	`
+	args := []interface{}{ps.poolID}
+	if len(ps.protocols) > 0 {
+		query += "	  AND p.protocol = ANY($2)\n"
+		args = append(args, ps.protocols)
+	}
+	query += `	ORDER BY p.id`
+
+	rows, err := ps.db.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("pool selector refresh: %w", err)
 	}

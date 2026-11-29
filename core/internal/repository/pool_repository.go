@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/alpkeskin/rota/core/internal/database"
@@ -699,9 +700,9 @@ func (r *PoolRepository) GetTagFilters(ctx context.Context, poolID int) ([]strin
 	return tags, nil
 }
 
-// LoadFilters fills GeoFilters/ISPFilters/TagFilters on every pool in one
-// pass (three queries total, not three per pool). Pools with no filters keep
-// nil slices so the JSON omits them.
+// LoadFilters fills GeoFilters/ISPFilters/TagFilters/ProtocolFilters on every
+// pool in one pass (four queries total, not four per pool). Pools with no
+// filters keep nil slices so the JSON omits them.
 func (r *PoolRepository) LoadFilters(ctx context.Context, pools []*models.ProxyPool) error {
 	if len(pools) == 0 {
 		return nil
@@ -709,7 +710,7 @@ func (r *PoolRepository) LoadFilters(ctx context.Context, pools []*models.ProxyP
 	byID := make(map[int]*models.ProxyPool, len(pools))
 	ids := make([]int, 0, len(pools))
 	for _, p := range pools {
-		p.GeoFilters, p.ISPFilters, p.TagFilters = nil, nil, nil
+		p.GeoFilters, p.ISPFilters, p.TagFilters, p.ProtocolFilters = nil, nil, nil, nil
 		byID[p.ID] = p
 		ids = append(ids, p.ID)
 	}
@@ -755,15 +756,36 @@ func (r *PoolRepository) LoadFilters(ctx context.Context, pools []*models.ProxyP
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var id int
 		var tag string
 		if err := rows.Scan(&id, &tag); err != nil {
+			rows.Close()
 			return err
 		}
 		if p := byID[id]; p != nil {
 			p.TagFilters = append(p.TagFilters, tag)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	rows, err = r.db.Pool.Query(ctx,
+		`SELECT pool_id, protocol FROM pool_protocol_filters WHERE pool_id = ANY($1) ORDER BY pool_id, protocol`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		var protocol string
+		if err := rows.Scan(&id, &protocol); err != nil {
+			return err
+		}
+		if p := byID[id]; p != nil {
+			p.ProtocolFilters = append(p.ProtocolFilters, protocol)
 		}
 	}
 	return rows.Err()
@@ -786,6 +808,50 @@ func (r *PoolRepository) SetTagFilters(ctx context.Context, poolID int, tags []s
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO pool_tag_filters (pool_id, tag) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
 			poolID, tag); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// --- Protocol Filters ---
+
+// GetProtocolFilters returns all protocol filters for a pool
+func (r *PoolRepository) GetProtocolFilters(ctx context.Context, poolID int) ([]string, error) {
+	rows, err := r.db.Pool.Query(ctx,
+		`SELECT protocol FROM pool_protocol_filters WHERE pool_id=$1 ORDER BY protocol`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var protocols []string
+	for rows.Next() {
+		var protocol string
+		if err := rows.Scan(&protocol); err != nil {
+			return nil, err
+		}
+		protocols = append(protocols, protocol)
+	}
+	return protocols, nil
+}
+
+// SetProtocolFilters replaces all protocol filters for a pool atomically.
+// The delete + inserts run in one transaction so a mid-loop failure never
+// leaves the pool with partial/empty filters.
+func (r *PoolRepository) SetProtocolFilters(ctx context.Context, poolID int, protocols []string) error {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin protocol filters tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after successful commit
+
+	if _, err := tx.Exec(ctx, `DELETE FROM pool_protocol_filters WHERE pool_id=$1`, poolID); err != nil {
+		return err
+	}
+	for _, protocol := range protocols {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO pool_protocol_filters (pool_id, protocol) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
+			poolID, protocol); err != nil {
 			return err
 		}
 	}
@@ -821,9 +887,13 @@ func (r *PoolRepository) SyncPoolByFilters(ctx context.Context, pool models.Prox
 	if err != nil {
 		return 0, nil, err
 	}
+	protocolFilters, err := r.GetProtocolFilters(ctx, pool.ID)
+	if err != nil {
+		return 0, nil, err
+	}
 
 	// If no filters at all — nothing to sync
-	if len(geoFilters) == 0 && len(ispFilters) == 0 && len(tagFilters) == 0 {
+	if len(geoFilters) == 0 && len(ispFilters) == 0 && len(tagFilters) == 0 && len(protocolFilters) == 0 {
 		return 0, nil, nil
 	}
 
@@ -846,41 +916,56 @@ func (r *PoolRepository) SyncPoolByFilters(ctx context.Context, pool models.Prox
 		return nil
 	}
 
+	// The protocol filter is a cross-cutting RESTRICTION, not a fourth union
+	// member: it narrows every other filter's result set (and alone selects by
+	// protocol). It is therefore appended INSIDE each membership query below,
+	// never as its own unioned query (which would silently widen the pool).
+	protoArgs := []interface{}{}
+	if len(protocolFilters) > 0 {
+		protoArgs = []interface{}{protocolFilters}
+	}
+	withProto := func(query string, args []interface{}) (string, []interface{}) {
+		if len(protoArgs) == 0 {
+			return query, args
+		}
+		return query + ` AND protocol = ANY($` + strconv.Itoa(len(args)+1) + `)`,
+			append(args, protoArgs...)
+	}
+
+	// Protocol-only pool (no geo/ISP/tag filters): select by protocol alone.
+	if len(geoFilters) == 0 && len(ispFilters) == 0 && len(tagFilters) == 0 {
+		if err := addIDs(`SELECT id FROM proxies WHERE protocol = ANY($1)`, protocolFilters); err != nil {
+			return 0, nil, err
+		}
+	}
+
 	// Geo filters (OR between filters)
 	for _, f := range geoFilters {
+		query := `SELECT id FROM proxies WHERE country_code=$1`
+		args := []interface{}{f.CountryCode}
 		if f.CityName != "" {
-			if err := addIDs(`SELECT id FROM proxies WHERE country_code=$1 AND city_name ILIKE $2`,
-				f.CountryCode, "%"+f.CityName+"%"); err != nil {
-				return 0, nil, err
-			}
-		} else {
-			if err := addIDs(`SELECT id FROM proxies WHERE country_code=$1`, f.CountryCode); err != nil {
-				return 0, nil, err
-			}
+			query = `SELECT id FROM proxies WHERE country_code=$1 AND city_name ILIKE $2`
+			args = append(args, "%"+f.CityName+"%")
+		}
+		query, args = withProto(query, args)
+		if err := addIDs(query, args...); err != nil {
+			return 0, nil, err
 		}
 	}
 
 	// ISP filters (OR between ISPs, ILIKE match)
 	for _, isp := range ispFilters {
-		if err := addIDs(`SELECT id FROM proxies WHERE isp ILIKE $1`, "%"+isp+"%"); err != nil {
+		query, args := withProto(`SELECT id FROM proxies WHERE isp ILIKE $1`, []interface{}{"%" + isp + "%"})
+		if err := addIDs(query, args...); err != nil {
 			return 0, nil, err
 		}
 	}
 
 	// Tag filters (AND — proxy must have ALL specified tags)
 	if len(tagFilters) > 0 {
-		rows, err := r.db.Pool.Query(ctx,
-			`SELECT id FROM proxies WHERE tags @> $1::text[]`, tagFilters)
-		if err != nil {
-			return 0, nil, fmt.Errorf("tag filter query failed: %w", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			if err := rows.Scan(&id); err != nil {
-				return 0, nil, err
-			}
-			idSet[id] = true
+		query, args := withProto(`SELECT id FROM proxies WHERE tags @> $1::text[]`, []interface{}{tagFilters})
+		if err := addIDs(query, args...); err != nil {
+			return 0, nil, err
 		}
 	}
 

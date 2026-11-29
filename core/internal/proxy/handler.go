@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -549,69 +548,17 @@ func (h *UpstreamProxyHandler) connectViaProxy(proxy *models.Proxy, host string)
 	}
 }
 
-// connectViaHTTPProxy establishes a connection through HTTP proxy using CONNECT method
+// connectViaHTTPProxy establishes a connection through an HTTP proxy using the
+// CONNECT method. It delegates to connectViaHTTPStandalone, the same shared
+// implementation the pool-chain path uses (TLS-wrapped CONNECT for
+// https-protocol upstreams included). The legacy path keeps its 60 s minimum
+// on top of the helper's 30 s floor.
 func (h *UpstreamProxyHandler) connectViaHTTPProxy(proxy *models.Proxy, host string) (net.Conn, error) {
 	timeout := time.Duration(h.getSettings().Timeout) * time.Second
 	if timeout < 60*time.Second {
 		timeout = 60 * time.Second
 	}
-
-	conn, err := net.DialTimeout("tcp", proxy.Address, timeout)
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to proxy %s: %w", proxy.Address, err)
-	}
-
-	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to set connection deadline: %w", err)
-	}
-
-	connectReq := fmt.Sprintf("CONNECT %s HTTP/1.1\r\n", host)
-	connectReq += fmt.Sprintf("Host: %s\r\n", host)
-
-	if proxy.Username != nil && *proxy.Username != "" {
-		password := ""
-		if proxy.Password != nil {
-			password = *proxy.Password
-		}
-		auth := *proxy.Username + ":" + password
-		encoded := base64.StdEncoding.EncodeToString([]byte(auth))
-		connectReq += fmt.Sprintf("Proxy-Authorization: Basic %s\r\n", encoded)
-	}
-
-	connectReq += "User-Agent: Rota-Proxy/1.0\r\n"
-	connectReq += "Proxy-Connection: Keep-Alive\r\n"
-	connectReq += "\r\n"
-
-	if _, err = conn.Write([]byte(connectReq)); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to send CONNECT request: %w", err)
-	}
-
-	// Read the response up to the end of the header block without over-reading
-	// into the tunnel stream (see readCONNECTResponse / issue #19). A bufio
-	// reader would buffer the target's first TLS bytes past the header and lose
-	// them when the raw conn is handed to the tunnel.
-	statusLine, err := readCONNECTResponse(conn)
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to read CONNECT response: %w", err)
-	}
-
-	// Parse status: "HTTP/1.x 200 ..."
-	parts := strings.SplitN(strings.TrimSpace(statusLine), " ", 3)
-	if len(parts) < 2 || parts[1] != "200" {
-		conn.Close()
-		return nil, fmt.Errorf("CONNECT request failed: %s", strings.TrimSpace(statusLine))
-	}
-
-	// Clear deadline for the tunnel phase.
-	if err := conn.SetDeadline(time.Time{}); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to clear connection deadline: %w", err)
-	}
-
-	return conn, nil
+	return connectViaHTTPStandalone(proxy, host, timeout)
 }
 
 // removeHopByHopHeaders removes hop-by-hop headers that shouldn't be proxied
