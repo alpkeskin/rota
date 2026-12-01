@@ -31,6 +31,7 @@ type parsedProxy struct {
 //
 //	host:port
 //	host:port:user:pass
+//	host:port:meta      (trailing segment ignored, e.g. ip:port:country)
 //	user:pass@host:port
 //	protocol://host:port
 //	protocol://host:port:user:pass
@@ -80,7 +81,13 @@ func parseProxyLine(line string) (parsedProxy, bool) {
 							password: &p,
 						}, true
 					}
-					// No second ':' in tail → not the 4-segment form; fall through.
+					// No second ':' in tail → 3-segment form host:port:meta
+					// (e.g. ip:port:country from public lists). The trailing
+					// segment is metadata, not part of the address.
+					return parsedProxy{
+						address:  host + ":" + portStr,
+						protocol: proto,
+					}, true
 				}
 			}
 		}
