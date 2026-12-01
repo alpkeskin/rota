@@ -30,6 +30,23 @@
 
 **Rota** is a self-hosted proxy rotation platform: a Go proxy server that rotates thousands of upstream proxies with health checks, pools and per-user routing, plus a real-time dashboard on TimescaleDB. One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
 
+## 💎 Platinum Sponsors
+
+<table>
+  <tr>
+    <td width="200">
+      <a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship" target="_blank" title="Ethically sourced residential proxy infrastructure powering web scraping and AI agents">
+        <img src="static/sponsors/byteful.png" width="240" alt="Byteful">
+      </a>
+    </td>
+    <td>
+    <a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship" target="_blank">Byteful</a> supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code ROTA10: 10% off residential proxies.
+    </td>
+  </tr>
+</table>
+
+<i><sub>Do you want to show your ad here? Become a sponsor [here](https://github.com/sponsors/alpkeskin).</sub></i>
+
 ---
 
 ## ✨ What it does
@@ -350,6 +367,21 @@ The system will:
 - Upsert proxies into the database (duplicates ignored)
 - Automatically look up GeoIP data for every new proxy
 - Re-sync all pools that have `Auto-sync` enabled
+
+### Byteful integration
+
+Rota can import proxies straight from a [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) account, no list URL needed:
+
+1. Create an API key pair in the Byteful dashboard (**Developer → API keys**)
+2. In **Sources**, click **Add source** and set **Type** to **Byteful**
+3. Paste the public and private keys and pick the proxy types:
+   - **ISP / Datacenter**: every proxy on your account is imported with its own IP
+   - **Residential**: one rotating gateway entry on `residential.byteful.com` (host and port come from the API); Byteful picks a new exit IP per request, optionally limited to one country
+     - The gateway is a hostname, so GeoIP gives it no country and geo-filtered pools skip it. Add it to pools by hand or by tag.
+     - Only one residential source per protocol is allowed: every residential entry shares the same address.
+4. Choose HTTP or SOCKS5 and the refresh interval
+
+API keys are write-only: the API returns them masked, and leaving them empty on edit keeps the stored ones. New providers live in `core/internal/providers`: implement the `Provider` interface and register it.
 
 ### Geo Distribution & Pools
 
