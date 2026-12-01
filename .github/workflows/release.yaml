@@ -16,105 +16,129 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  build-and-push:
-    name: Build and Push Docker Image
-    runs-on: ubuntu-latest
+  # Each image is built per architecture on a native runner (arm64 on
+  # ubuntu-24.04-arm) and pushed by digest; merge-images then stitches the
+  # digests into one multi-arch tag. Building arm64 under QEMU made the Next.js
+  # build take hours / hang (v2.4.0 release run).
+  build-images:
+    name: Build ${{ matrix.image }} image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [core, dashboard]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - image: core
+            suffix: ""
+            title: Rota Core
+            description: Rota proxy rotation service
+          - image: dashboard
+            suffix: "-dashboard"
+            title: Rota Dashboard
+            description: Rota proxy rotation dashboard
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-        with:
-          driver-opts: |
-            image=moby/buildkit:latest
-            network=host
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
-          # Use the auto-provided GITHUB_TOKEN (scoped by the job's
-          # `packages: write` permission) instead of a hand-maintained PAT that
-          # expires. Requires the ghcr.io/<owner>/rota package to grant this repo
+          # Auto-provided GITHUB_TOKEN (scoped by `packages: write`) instead of
+          # a PAT that expires. Requires the ghcr.io package to grant this repo
           # write access (Package settings → Manage Actions access).
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata (tags, labels)
+      - name: Extract labels
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=raw,value=latest,enable={{is_default_branch}}
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.suffix }}
           labels: |
-            org.opencontainers.image.title=Rota Core
-            org.opencontainers.image.description=Rota proxy rotation service
+            org.opencontainers.image.title=${{ matrix.title }}
+            org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.vendor=${{ github.repository_owner }}
 
-      - name: Build and push Docker image
-        id: push
+      # The dashboard is built WITHOUT NEXT_PUBLIC_* build args on purpose: an
+      # empty NEXT_PUBLIC_API_URL makes it call the API same-origin (a reverse
+      # proxy in front must route /api and /ws to the core), and
+      # NEXT_PUBLIC_PROXY_PORT falls back to 8000. This keeps the published
+      # image deployment-agnostic (#48). VERSION is only read by the core.
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@v6
         with:
-          context: ./core
-          file: ./core/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
+          context: ./${{ matrix.image }}
+          file: ./${{ matrix.image }}/Dockerfile
+          platforms: linux/${{ matrix.arch }}
           build-args: |
             VERSION=${{ github.ref_name }}
-          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.suffix }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
           sbom: true
           provenance: mode=max
 
-      - name: Generate artifact attestation
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+      - name: Export digest
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
-  build-and-push-dashboard:
-    name: Build and Push Dashboard Docker Image
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-images:
+    name: Publish ${{ matrix.image }} multi-arch image
     runs-on: ubuntu-latest
+    needs: build-images
     permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: core
+            suffix: ""
+          - image: dashboard
+            suffix: "-dashboard"
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}${{ matrix.suffix }} # job env can't read env.REGISTRY
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Download digests
+        uses: actions/download-artifact@v4
         with:
-          fetch-depth: 0
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.image }}-*
+          merge-multiple: true
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-        with:
-          driver-opts: |
-            image=moby/buildkit:latest
-            network=host
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -123,44 +147,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata (tags, labels)
+      - name: Extract tags
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-dashboard
+          images: ${{ env.IMAGE }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
             type=raw,value=latest,enable={{is_default_branch}}
-          labels: |
-            org.opencontainers.image.title=Rota Dashboard
-            org.opencontainers.image.description=Rota proxy rotation dashboard
-            org.opencontainers.image.vendor=${{ github.repository_owner }}
 
-      # Built WITHOUT build args on purpose: empty NEXT_PUBLIC_API_URL makes the
-      # dashboard call the API same-origin (a reverse proxy in front must route
-      # /api and /ws to the core), and NEXT_PUBLIC_PROXY_PORT falls back to 8000.
-      # This is what makes a single published image deployment-agnostic (#48).
-      - name: Build and push Docker image
+      - name: Create manifest list and push
         id: push
-        uses: docker/build-push-action@v6
-        with:
-          context: ./dashboard
-          file: ./dashboard/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=dashboard
-          cache-to: type=gha,mode=max,scope=dashboard
-          sbom: true
-          provenance: mode=max
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "$IMAGE@sha256:%s " *)
+          ref=$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          echo "digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
 
       - name: Generate artifact attestation
         uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-dashboard
+          subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
@@ -232,7 +244,7 @@ jobs:
   create-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-and-push, build-and-push-dashboard, build-binaries]
+    needs: [merge-images, build-binaries]
     permissions:
       contents: write
 
