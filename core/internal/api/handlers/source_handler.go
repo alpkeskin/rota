@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/internal/services"
 	"github.com/alpkeskin/rota/core/pkg/logger"
@@ -40,6 +43,9 @@ func (h *SourceHandler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to list sources"}`, http.StatusInternalServerError)
 		return
 	}
+	for i := range sources {
+		redactSource(&sources[i])
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"sources": sources})
 }
 
@@ -50,7 +56,21 @@ func (h *SourceHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
-	if req.Name == "" || req.URL == "" || req.Protocol == "" {
+	if req.Provider != "" {
+		p, err := providers.Get(req.Provider)
+		if err == nil {
+			err = p.Validate(req.ProviderConfig)
+		}
+		if err == nil {
+			err = h.checkExclusive(r.Context(), req.Provider, req.ProviderConfig, 0)
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		req.URL = ""
+	}
+	if req.Name == "" || (req.URL == "" && req.Provider == "") || req.Protocol == "" {
 		http.Error(w, `{"error":"name, url and protocol are required"}`, http.StatusBadRequest)
 		return
 	}
@@ -74,6 +94,7 @@ func (h *SourceHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to create source"}`, http.StatusInternalServerError)
 		return
 	}
+	redactSource(src)
 	writeJSON(w, http.StatusCreated, src)
 }
 
@@ -96,11 +117,39 @@ func (h *SourceHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.CleanupDays > 365 {
 		req.CleanupDays = 365
 	}
+	if len(req.ProviderConfig) > 0 {
+		cur, err := h.sourceRepo.GetByID(r.Context(), id)
+		if err != nil || cur == nil {
+			http.Error(w, `{"error":"source not found"}`, http.StatusNotFound)
+			return
+		}
+		if cur.Provider == "" {
+			http.Error(w, `{"error":"provider_config is only valid for provider sources"}`, http.StatusBadRequest)
+			return
+		}
+		cfg, err := providers.MergeSecrets(cur.Provider, cur.ProviderConfig, req.ProviderConfig)
+		if err == nil {
+			var p providers.Provider
+			if p, err = providers.Get(cur.Provider); err == nil {
+				err = p.Validate(cfg)
+			}
+		}
+		if err == nil {
+			err = h.checkExclusive(r.Context(), cur.Provider, cfg, id)
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		req.ProviderConfig = cfg
+		req.URL = ""
+	}
 	src, err := h.sourceRepo.Update(r.Context(), id, req)
 	if err != nil || src == nil {
 		http.Error(w, `{"error":"source not found or update failed"}`, http.StatusNotFound)
 		return
 	}
+	redactSource(src)
 	writeJSON(w, http.StatusOK, src)
 }
 
@@ -128,9 +177,10 @@ func (h *SourceHandler) FetchNow(w http.ResponseWriter, r *http.Request) {
 	src, count, err := h.sourceSvc.FetchNow(r.Context(), id)
 	if err != nil {
 		h.logger.Error("fetch now failed", "source_id", id, "error", err)
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	redactSource(src)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"source":   src,
 		"imported": count,
@@ -150,10 +200,45 @@ func (h *SourceHandler) FetchNow(w http.ResponseWriter, r *http.Request) {
 func (h *SourceHandler) EnrichGeo(w http.ResponseWriter, r *http.Request) {
 	count, err := h.sourceSvc.EnrichAll(r.Context())
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusInternalServerError)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"queued": count})
+}
+
+// checkExclusive refuses a config that claims something another source of the
+// same provider already owns (see providers.Exclusive). selfID is skipped so a
+// source can be saved again.
+func (h *SourceHandler) checkExclusive(ctx context.Context, provider string, cfg json.RawMessage, selfID int) error {
+	p, err := providers.Get(provider)
+	if err != nil {
+		return err
+	}
+	ex, ok := p.(providers.Exclusive)
+	if !ok {
+		return nil
+	}
+	key := ex.ExclusiveKey(cfg)
+	if key == "" {
+		return nil
+	}
+	sources, err := h.sourceRepo.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range sources {
+		if s.ID != selfID && s.Provider == provider && ex.ExclusiveKey(s.ProviderConfig) == key {
+			return fmt.Errorf("source %q already imports the same %s entry; edit that source instead", s.Name, key)
+		}
+	}
+	return nil
+}
+
+// redactSource masks provider credentials before a source leaves the API.
+func redactSource(s *models.ProxySource) {
+	if s != nil && s.Provider != "" {
+		s.ProviderConfig = providers.Redact(s.Provider, s.ProviderConfig)
+	}
 }
 
 // writeJSON is a helper to encode JSON responses

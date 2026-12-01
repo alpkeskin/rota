@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 	"github.com/alpkeskin/rota/core/pkg/safeworker"
@@ -510,23 +511,13 @@ func (s *SourceService) syncAllPools(ctx context.Context) {
 //   - imported = number of NEW proxies created this fetch
 //   - total    = total number of parseable proxy lines returned by the source
 func (s *SourceService) fetchAndImport(ctx context.Context, src *models.ProxySource) (int, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
+	body, err := s.openSource(ctx, src)
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to build request: %w", err)
+		return 0, 0, err
 	}
-	req.Header.Set("User-Agent", "Rota-SourceFetcher/1.0")
+	defer body.Close()
 
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return 0, 0, fmt.Errorf("fetch failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return 0, 0, fmt.Errorf("unexpected HTTP %d from %s", resp.StatusCode, src.URL)
-	}
-
-	parsed, err := parseProxyList(resp.Body)
+	parsed, err := parseProxyList(body)
 	if err != nil {
 		return 0, 0, fmt.Errorf("parse failed: %w", err)
 	}
@@ -586,6 +577,38 @@ func (s *SourceService) fetchAndImport(ctx context.Context, src *models.ProxySou
 	}
 
 	return created, total, nil
+}
+
+// openSource returns the raw proxy list of a source: the provider's lines
+// for provider-backed sources, otherwise the body of its URL.
+func (s *SourceService) openSource(ctx context.Context, src *models.ProxySource) (io.ReadCloser, error) {
+	if src.Provider != "" {
+		p, err := providers.Get(src.Provider)
+		if err != nil {
+			return nil, err
+		}
+		lines, err := p.Fetch(ctx, src.ProviderConfig)
+		if err != nil {
+			return nil, err
+		}
+		return io.NopCloser(strings.NewReader(strings.Join(lines, "\n"))), nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build request: %w", err)
+	}
+	req.Header.Set("User-Agent", "Rota-SourceFetcher/1.0")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch failed: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("unexpected HTTP %d from %s", resp.StatusCode, src.URL)
+	}
+	return resp.Body, nil
 }
 
 // addressesNeedingGeo returns the subset of addresses that have no geo data

@@ -1,0 +1,200 @@
+package providers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+// Byteful (https://byteful.com) is Rota's sponsor. API reference:
+// https://documentation.byteful.com/api-introduction
+func init() {
+	Register("byteful", &byteful{
+		baseURL: "https://api.byteful.com/1.0/public/user/",
+		client:  &http.Client{Timeout: 30 * time.Second},
+		backoff: time.Second,
+	})
+}
+
+type byteful struct {
+	baseURL string
+	client  *http.Client
+	backoff time.Duration // first 429 retry delay, doubled per attempt
+}
+
+type bytefulConfig struct {
+	PublicKey  string `json:"public_key"`
+	PrivateKey string `json:"private_key"`
+	// ProxyTypes: any of isp, datacenter, residential.
+	ProxyTypes []string `json:"proxy_types"`
+	// Protocol: http (default) or socks5. ISP/datacenter proxies listen on a
+	// different port per protocol, so it is sent to the API, and lines come
+	// back with a scheme that the source parser keeps.
+	Protocol string `json:"protocol,omitempty"`
+	// Country (ISO alpha-2) narrows the residential gateway; empty = any.
+	Country string `json:"country,omitempty"`
+}
+
+const bytefulPerPage = 100
+
+// bytefulMaxPages caps list paging so a misbehaving API can't loop forever.
+const bytefulMaxPages = 1000
+
+func (b *byteful) SecretFields() []string { return []string{"public_key", "private_key"} }
+
+func (b *byteful) parse(raw json.RawMessage) (bytefulConfig, error) {
+	var c bytefulConfig
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return c, fmt.Errorf("invalid byteful config: %w", err)
+	}
+	if c.PublicKey == "" || c.PrivateKey == "" {
+		return c, errors.New("byteful: public_key and private_key are required")
+	}
+	if len(c.ProxyTypes) == 0 {
+		return c, errors.New("byteful: choose at least one proxy type")
+	}
+	for _, t := range c.ProxyTypes {
+		if t != "isp" && t != "datacenter" && t != "residential" {
+			return c, fmt.Errorf("byteful: unknown proxy type %q", t)
+		}
+	}
+	if c.Protocol == "" {
+		c.Protocol = "http"
+	}
+	if c.Protocol != "http" && c.Protocol != "socks5" {
+		return c, errors.New("byteful: protocol must be http or socks5")
+	}
+	if c.Country != "" && len(c.Country) != 2 {
+		return c, errors.New("byteful: country must be an ISO alpha-2 code")
+	}
+	return c, nil
+}
+
+// ExclusiveKey: every residential line has the same host:port, and proxies are
+// unique per address+protocol, so two residential sources on one protocol
+// would overwrite each other's row on every fetch.
+func (b *byteful) ExclusiveKey(raw json.RawMessage) string {
+	c, err := b.parse(raw)
+	if err != nil {
+		return ""
+	}
+	for _, t := range c.ProxyTypes {
+		if t == "residential" {
+			return "residential/" + c.Protocol
+		}
+	}
+	return ""
+}
+
+func (b *byteful) Validate(raw json.RawMessage) error {
+	_, err := b.parse(raw)
+	return err
+}
+
+// Fetch lists ISP/datacenter proxies (real IPs, paged) and, for residential,
+// one rotating gateway entry: every residential line shares the same
+// host:port, and Byteful rotates the exit IP per request on its side.
+func (b *byteful) Fetch(ctx context.Context, raw json.RawMessage) ([]string, error) {
+	c, err := b.parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, t := range c.ProxyTypes {
+		if t == "residential" {
+			q := url.Values{
+				"list_count":        {"1"},
+				"list_session_type": {"rotating"},
+				"list_format":       {c.Protocol},
+			}
+			if c.Country != "" {
+				q.Set("country_id", c.Country)
+			}
+			got, err := b.get(ctx, c, "residential/list", q)
+			if err != nil {
+				return nil, fmt.Errorf("byteful residential: %w", err)
+			}
+			lines = append(lines, got...)
+			continue
+		}
+		for page := 1; page <= bytefulMaxPages; page++ {
+			q := url.Values{
+				"proxy_type":    {t},
+				"list_protocol": {c.Protocol},
+				"list_format":   {c.Protocol},
+				"page":          {strconv.Itoa(page)},
+				"per_page":      {strconv.Itoa(bytefulPerPage)},
+			}
+			got, err := b.get(ctx, c, "proxy/list_by_search", q)
+			if err != nil {
+				return nil, fmt.Errorf("byteful %s: %w", t, err)
+			}
+			lines = append(lines, got...)
+			if len(got) < bytefulPerPage {
+				break
+			}
+		}
+	}
+	return lines, nil
+}
+
+// get calls a list endpoint and returns its data array. A 429 is retried
+// with exponential backoff, as the API docs recommend.
+func (b *byteful) get(ctx context.Context, c bytefulConfig, path string, q url.Values) ([]string, error) {
+	delay := b.backoff
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.baseURL+path+"?"+q.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("X-API-Public-Key", c.PublicKey)
+		req.Header.Set("X-API-Private-Key", c.PrivateKey)
+		req.Header.Set("User-Agent", "Rota")
+
+		resp, err := b.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.StatusCode == http.StatusTooManyRequests && attempt < 3 {
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			delay *= 2
+			continue
+		}
+
+		var out struct {
+			Data    []string `json:"data"`
+			Error   string   `json:"error"`
+			Message string   `json:"message"`
+		}
+		jsonErr := json.Unmarshal(body, &out)
+		if resp.StatusCode != http.StatusOK {
+			msg := out.Message
+			if msg == "" {
+				msg = http.StatusText(resp.StatusCode)
+			}
+			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		}
+		// A 200 that isn't the documented shape (maintenance page, API
+		// change) must fail loudly, not look like an empty account.
+		if jsonErr != nil {
+			return nil, fmt.Errorf("unexpected response: %w", jsonErr)
+		}
+		return out.Data, nil
+	}
+}
