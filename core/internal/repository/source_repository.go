@@ -22,7 +22,8 @@ func NewSourceRepository(db *database.DB) *SourceRepository {
 
 // columns returned by every SELECT — keep in lock-step with scanSource().
 const sourceColumns = `
-	id, name, url, protocol, enabled, interval_minutes,
+	id, name, url, protocol, COALESCE(provider, ''), provider_config,
+	enabled, interval_minutes,
 	last_fetched_at, last_count, last_total, last_error,
 	cleanup_enabled, cleanup_days,
 	created_at, updated_at
@@ -35,7 +36,7 @@ type rowScanner interface {
 
 func scanSource(r rowScanner, s *models.ProxySource) error {
 	return r.Scan(
-		&s.ID, &s.Name, &s.URL, &s.Protocol, &s.Enabled,
+		&s.ID, &s.Name, &s.URL, &s.Protocol, &s.Provider, &s.ProviderConfig, &s.Enabled,
 		&s.IntervalMinutes, &s.LastFetchedAt, &s.LastCount, &s.LastTotal, &s.LastError,
 		&s.CleanupEnabled, &s.CleanupDays,
 		&s.CreatedAt, &s.UpdatedAt,
@@ -89,14 +90,14 @@ func (r *SourceRepository) Create(ctx context.Context, req models.CreateProxySou
 	query := `
 		INSERT INTO proxy_sources (
 			name, url, protocol, enabled, interval_minutes,
-			cleanup_enabled, cleanup_days
+			cleanup_enabled, cleanup_days, provider, provider_config
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
 		RETURNING ` + sourceColumns
 	var s models.ProxySource
 	err := scanSource(r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.URL, req.Protocol, req.Enabled, req.IntervalMinutes,
-		req.CleanupEnabled, cleanupDays,
+		req.CleanupEnabled, cleanupDays, req.Provider, nullJSON(req.ProviderConfig),
 	), &s)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create source: %w", err)
@@ -115,13 +116,14 @@ func (r *SourceRepository) Update(ctx context.Context, id int, req models.Update
 			interval_minutes = CASE WHEN $5 > 0 THEN $5 ELSE interval_minutes END,
 			cleanup_enabled  = COALESCE($6, cleanup_enabled),
 			cleanup_days     = CASE WHEN $7 > 0 THEN $7 ELSE cleanup_days END,
+			provider_config  = COALESCE($9, provider_config),
 			updated_at       = NOW()
 		WHERE id = $8
 		RETURNING ` + sourceColumns
 	var s models.ProxySource
 	err := scanSource(r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.URL, req.Protocol, req.Enabled, req.IntervalMinutes,
-		req.CleanupEnabled, req.CleanupDays, id,
+		req.CleanupEnabled, req.CleanupDays, id, nullJSON(req.ProviderConfig),
 	), &s)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -130,6 +132,14 @@ func (r *SourceRepository) Update(ctx context.Context, id int, req models.Update
 		return nil, fmt.Errorf("failed to update source: %w", err)
 	}
 	return &s, nil
+}
+
+// nullJSON maps an empty config to SQL NULL instead of invalid JSON.
+func nullJSON(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
 }
 
 // Delete removes a source

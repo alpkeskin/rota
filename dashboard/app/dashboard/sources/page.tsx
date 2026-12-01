@@ -4,13 +4,14 @@ import { useEffect, useState, useCallback } from "react"
 import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/lib/api"
-import { ProxySource, CreateSourceRequest } from "@/lib/types"
+import { ProxySource, CreateSourceRequest, BytefulConfig } from "@/lib/types"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Switch } from "@/components/ui/switch"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import {
   DropdownMenu,
@@ -45,6 +46,22 @@ const DEFAULT_FORM: CreateSourceRequest = {
   cleanup_days: 7,
 }
 
+const DEFAULT_BYTEFUL: BytefulConfig = {
+  public_key: "",
+  private_key: "",
+  proxy_types: ["residential"],
+  protocol: "http",
+  country: "",
+}
+
+const BYTEFUL_TYPES = [
+  { value: "residential", label: "Residential (rotating gateway)" },
+  { value: "isp", label: "ISP" },
+  { value: "datacenter", label: "Datacenter" },
+] as const
+
+const BYTEFUL_URL = "https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship"
+
 export default function SourcesPage() {
   const [sources, setSources] = useState<ProxySource[]>([])
   const [loading, setLoading] = useState(true)
@@ -54,6 +71,8 @@ export default function SourcesPage() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editSource, setEditSource] = useState<ProxySource | null>(null)
   const [form, setForm] = useState<CreateSourceRequest>(DEFAULT_FORM)
+  const [byteful, setByteful] = useState<BytefulConfig>(DEFAULT_BYTEFUL)
+  const isByteful = form.provider === "byteful"
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ProxySource | null>(null)
 
@@ -75,6 +94,7 @@ export default function SourcesPage() {
   const openCreate = () => {
     setEditSource(null)
     setForm(DEFAULT_FORM)
+    setByteful(DEFAULT_BYTEFUL)
     setDialogOpen(true)
   }
 
@@ -84,27 +104,41 @@ export default function SourcesPage() {
       name: s.name,
       url: s.url,
       protocol: s.protocol,
+      provider: s.provider,
       enabled: s.enabled,
       interval_minutes: s.interval_minutes,
       cleanup_enabled: s.cleanup_enabled,
       cleanup_days: s.cleanup_days || 7,
     })
+    // Keys come back masked; leaving them empty keeps the stored ones.
+    setByteful({ ...DEFAULT_BYTEFUL, ...s.provider_config, public_key: "", private_key: "" })
     setDialogOpen(true)
   }
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!form.name.trim() || !form.url.trim()) {
+    if (!form.name.trim() || (!isByteful && !form.url.trim())) {
       toast.error("Name and URL are required")
       return
     }
+    if (isByteful && !editSource && (!byteful.public_key.trim() || !byteful.private_key.trim())) {
+      toast.error("Byteful public and private API keys are required")
+      return
+    }
+    if (isByteful && byteful.proxy_types.length === 0) {
+      toast.error("Choose at least one Byteful proxy type")
+      return
+    }
+    const req: CreateSourceRequest = isByteful
+      ? { ...form, url: "", protocol: byteful.protocol ?? "http", provider_config: { ...byteful, country: byteful.country?.trim().toLowerCase() } }
+      : form
     setSaving(true)
     try {
       if (editSource) {
-        await api.updateSource(editSource.id, form)
+        await api.updateSource(editSource.id, req) // provider is fixed after create; the API ignores it
         toast.success("Source updated")
       } else {
-        await api.createSource(form)
+        await api.createSource(req)
         toast.success("Source created")
       }
       setDialogOpen(false)
@@ -199,7 +233,7 @@ export default function SourcesPage() {
         {loading ? (
           <LoadingLine />
         ) : sources.length === 0 ? (
-          <EmptyLine>No sources yet. Add a URL that serves one ip:port per line.</EmptyLine>
+          <EmptyLine>No sources yet. Add a URL that serves one ip:port per line, or connect a Byteful account.</EmptyLine>
         ) : (
           <Table>
             <TableHeader>
@@ -221,8 +255,8 @@ export default function SourcesPage() {
               {sources.map((s) => (
                 <TableRow key={s.id}>
                   <TableCell className="font-medium">{s.name}</TableCell>
-                  <TableCell className="text-muted-foreground max-w-[16rem] truncate font-mono" title={s.url}>
-                    {s.url}
+                  <TableCell className="text-muted-foreground max-w-[16rem] truncate font-mono" title={s.provider ? undefined : s.url}>
+                    {s.provider === "byteful" ? `Byteful · ${s.provider_config?.proxy_types?.join(", ")}` : s.url}
                   </TableCell>
                   <TableCell className="text-muted-foreground font-mono">{s.protocol}</TableCell>
                   <TableCell className="num">{humanizeMinutes(s.interval_minutes)}</TableCell>
@@ -296,20 +330,112 @@ export default function SourcesPage() {
               <Label htmlFor="src-name">Name</Label>
               <Input id="src-name" placeholder="Public HTTP list" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="src-url">URL</Label>
-              <Input id="src-url" className="font-mono" placeholder="https://example.com/proxies.txt" required value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
-              <p className="text-muted-foreground text-[0.6875rem] leading-4">Plain text, one ip:port per line.</p>
-            </div>
+            {!editSource && (
+              <div className="space-y-1.5">
+                <Label htmlFor="src-type">Type</Label>
+                <Select value={form.provider ?? "url"} onValueChange={(v) => setForm({ ...form, provider: v === "byteful" ? "byteful" : undefined })}>
+                  <SelectTrigger id="src-type" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="url">URL list</SelectItem>
+                    <SelectItem value="byteful">Byteful</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {isByteful ? (
+              <>
+                <p className="text-muted-foreground text-[0.6875rem] leading-4">
+                  Imports proxies from your{" "}
+                  <a href={BYTEFUL_URL} target="_blank" rel="noopener noreferrer" className="text-foreground underline underline-offset-2">
+                    Byteful
+                  </a>{" "}
+                  account. Keys are under Developer → API keys. Sponsor offer: code ROTA10 gives 10% off residential proxies.
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="bf-public">Public key</Label>
+                    <Input
+                      id="bf-public"
+                      className="font-mono"
+                      autoComplete="off"
+                      placeholder={editSource ? "unchanged" : ""}
+                      value={byteful.public_key}
+                      onChange={(e) => setByteful({ ...byteful, public_key: e.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="bf-private">Private key</Label>
+                    <Input
+                      id="bf-private"
+                      type="password"
+                      className="font-mono"
+                      autoComplete="off"
+                      placeholder={editSource ? "unchanged" : ""}
+                      value={byteful.private_key}
+                      onChange={(e) => setByteful({ ...byteful, private_key: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <fieldset className="space-y-2">
+                  <legend className="label mb-2">Proxy types</legend>
+                  {BYTEFUL_TYPES.map((t) => (
+                    <div key={t.value} className="flex items-center gap-2">
+                      <Checkbox
+                        id={`bf-type-${t.value}`}
+                        checked={byteful.proxy_types.includes(t.value)}
+                        onCheckedChange={(v) =>
+                          setByteful({
+                            ...byteful,
+                            proxy_types: v ? [...byteful.proxy_types, t.value] : byteful.proxy_types.filter((x) => x !== t.value),
+                          })
+                        }
+                      />
+                      <Label htmlFor={`bf-type-${t.value}`} className="text-foreground font-normal">{t.label}</Label>
+                    </div>
+                  ))}
+                </fieldset>
+                {byteful.proxy_types.includes("residential") && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="bf-country">Residential country</Label>
+                    <Input
+                      id="bf-country"
+                      className="font-mono"
+                      maxLength={2}
+                      placeholder="any"
+                      value={byteful.country ?? ""}
+                      onChange={(e) => setByteful({ ...byteful, country: e.target.value })}
+                    />
+                    <p className="text-muted-foreground text-[0.6875rem] leading-4">
+                      Two-letter code, e.g. gb. Leave empty for any country. The gateway is a hostname, so GeoIP gives it no country: add it to pools by hand or by tag. One residential source per protocol.
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-1.5">
+                <Label htmlFor="src-url">URL</Label>
+                <Input id="src-url" className="font-mono" placeholder="https://example.com/proxies.txt" required value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
+                <p className="text-muted-foreground text-[0.6875rem] leading-4">Plain text, one ip:port per line.</p>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="src-protocol">Protocol</Label>
-                <Select value={form.protocol} onValueChange={(v) => setForm({ ...form, protocol: v as CreateSourceRequest["protocol"] })}>
+                <Select
+                  value={isByteful ? byteful.protocol : form.protocol}
+                  onValueChange={(v) =>
+                    isByteful
+                      ? setByteful({ ...byteful, protocol: v as BytefulConfig["protocol"] })
+                      : setForm({ ...form, protocol: v as CreateSourceRequest["protocol"] })
+                  }
+                >
                   <SelectTrigger id="src-protocol" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {PROTOCOLS.map((p) => (
+                    {(isByteful ? (["http", "socks5"] as const) : PROTOCOLS).map((p) => (
                       <SelectItem key={p} value={p}>{p.toUpperCase()}</SelectItem>
                     ))}
                   </SelectContent>

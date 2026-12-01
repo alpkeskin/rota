@@ -568,6 +568,18 @@ var migrations = []Migration{
 		`,
 		Down: `DROP INDEX IF EXISTS idx_proxies_geo_backlog;`,
 	},
+	{
+		Version:     27,
+		Description: "Provider-backed proxy sources (provider id + JSON config)",
+		Up: `
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS provider VARCHAR(32);
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS provider_config JSONB;
+		`,
+		Down: `
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS provider_config;
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS provider;
+		`,
+	},
 }
 
 // Migrate runs all pending migrations

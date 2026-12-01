@@ -214,11 +214,24 @@ export interface ProxyTestResult {
 }
 
 // ── Proxy Sources ──────────────────────────────────────────────────────────
+// Provider-backed sources (core/internal/providers). Secrets come back masked.
+export type SourceProvider = "byteful"
+
+export interface BytefulConfig {
+  public_key: string
+  private_key: string
+  proxy_types: ("isp" | "datacenter" | "residential")[]
+  protocol?: "http" | "socks5"
+  country?: string
+}
+
 export interface ProxySource {
   id: number
   name: string
   url: string
   protocol: "http" | "https" | "socks4" | "socks4a" | "socks5"
+  provider?: SourceProvider
+  provider_config?: BytefulConfig
   enabled: boolean
   interval_minutes: number
   last_fetched_at?: string
@@ -235,6 +248,8 @@ export interface CreateSourceRequest {
   name: string
   url: string
   protocol: "http" | "https" | "socks4" | "socks4a" | "socks5"
+  provider?: SourceProvider
+  provider_config?: BytefulConfig
   enabled: boolean
   interval_minutes: number
   cleanup_enabled?: boolean
@@ -245,6 +260,7 @@ export interface UpdateSourceRequest {
   name?: string
   url?: string
   protocol?: string
+  provider_config?: BytefulConfig // empty or masked keys keep the stored ones
   enabled?: boolean
   interval_minutes?: number
   cleanup_enabled?: boolean
