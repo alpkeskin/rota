@@ -30,7 +30,7 @@
 
 **Rota** is a self-hosted proxy rotation platform: a Go proxy server that rotates thousands of upstream proxies with health checks, pools and per-user routing, plus a real-time dashboard on TimescaleDB. One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
 
-## 💎 Platinum Sponsors
+## 💎 Sponsors
 
 <table>
   <tr>
