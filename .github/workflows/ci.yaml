@@ -45,7 +45,9 @@ jobs:
         working-directory: core
         env:
           ROTA_TEST_DSN: postgres://rota:rota@localhost:5432/rota_test?sslmode=disable
-        run: go test ./...
+        # -p 1: packages share one test database (non-destructive DDL, per-test
+        # row cleanup), so they must not run in parallel against it.
+        run: go test -p 1 ./...
 
   dashboard-lint:
     name: Dashboard (lint)
@@ -57,6 +59,8 @@ jobs:
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: 10
 
       - name: Set up Node
         uses: actions/setup-node@v4
