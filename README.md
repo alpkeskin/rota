@@ -36,7 +36,7 @@
   <tr>
     <td width="200">
       <a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship" target="_blank" title="Ethically sourced residential proxy infrastructure powering web scraping and AI agents">
-        <img src="static/sponsors/byteful.png" width="240" alt="Byteful">
+        <img src="static/sponsors/byteful.svg" width="240" alt="Byteful">
       </a>
     </td>
     <td>
