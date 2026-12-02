@@ -2,8 +2,15 @@ package proxy
 
 import (
 	"bufio"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"strings"
 	"testing"
@@ -12,7 +19,74 @@ import (
 	"github.com/alpkeskin/rota/core/internal/models"
 )
 
-// TestConnectViaHTTPStandalone tests the HTTP CONNECT handshake against a mock proxy.
+// selfSignedCert generates a throwaway certificate for the mock TLS proxy
+// servers in these tests. The client side uses InsecureSkipVerify, so the
+// certificate content only needs to be structurally valid.
+func selfSignedCert(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "mock-proxy"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// startTLSConnectProxy starts a mock CONNECT proxy that requires TLS: each
+// accepted connection is wrapped in a TLS server before the request is read.
+// Once the request headers are consumed it writes respond verbatim, then
+// echoes the tunnel traffic back.
+func startTLSConnectProxy(t *testing.T, respond string) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := selfSignedCert(t)
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}})
+				if err := tc.Handshake(); err != nil {
+					return // plaintext bytes on a TLS port: drop the connection
+				}
+				reader := bufio.NewReader(tc)
+				for {
+					hdr, err := reader.ReadString('\n')
+					if strings.TrimSpace(hdr) == "" {
+						break
+					}
+					if err != nil {
+						return
+					}
+				}
+				tc.Write([]byte(respond))
+				io.Copy(tc, tc)
+			}(conn)
+		}
+	}()
+	return ln
+}
+
+// TestConnectViaHTTPStandalone_Success tests the HTTP CONNECT handshake against a
+// plaintext mock proxy.
 func TestConnectViaHTTPStandalone_Success(t *testing.T) {
 	// Start a mock HTTP CONNECT proxy.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -70,6 +144,112 @@ func TestConnectViaHTTPStandalone_Success(t *testing.T) {
 	}
 	if string(buf[:n]) != msg {
 		t.Fatalf("got %q, want %q", buf[:n], msg)
+	}
+}
+
+// TestConnectViaHTTPStandalone_TLSWrapped_Success verifies that an
+// https-protocol upstream is dialed with a TLS-wrapped CONNECT: the mock
+// server only accepts the request inside a TLS channel, and the tunnel must
+// come up end-to-end.
+func TestConnectViaHTTPStandalone_TLSWrapped_Success(t *testing.T) {
+	ln := startTLSConnectProxy(t, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	defer ln.Close()
+
+	proxy := &models.Proxy{
+		Address:  ln.Addr().String(),
+		Protocol: "https",
+	}
+
+	conn, err := connectViaHTTPStandalone(proxy, "example.com:443", 10*time.Second)
+	if err != nil {
+		t.Fatalf("connectViaHTTPStandalone (https): %v", err)
+	}
+	defer conn.Close()
+
+	// The returned conn is the *tls.Conn over the tunnel; verify round-trip.
+	msg := "hello tls tunnel"
+	conn.Write([]byte(msg))
+
+	buf := make([]byte, 256)
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(buf[:n]) != msg {
+		t.Fatalf("got %q, want %q", buf[:n], msg)
+	}
+}
+
+// TestConnectViaHTTPStandalone_TLSOnlyServer_PlainProtocolFails guards against
+// accidentally wrapping plain-http proxies in TLS: a TLS-only server must
+// reject a plaintext CONNECT, and the helper must surface the failure.
+func TestConnectViaHTTPStandalone_TLSOnlyServer_PlainProtocolFails(t *testing.T) {
+	ln := startTLSConnectProxy(t, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	defer ln.Close()
+
+	proxy := &models.Proxy{
+		Address:  ln.Addr().String(),
+		Protocol: "http",
+	}
+
+	if _, err := connectViaHTTPStandalone(proxy, "example.com:443", 10*time.Second); err == nil {
+		t.Fatal("expected error when sending plaintext CONNECT to a TLS-only server")
+	}
+}
+
+// TestConnectViaHTTPStandalone_PlaintextServer_HTTPSProtocolFails verifies the
+// other direction: an https-protocol entry pointing at a plaintext endpoint
+// fails the TLS handshake instead of hanging.
+func TestConnectViaHTTPStandalone_PlaintextServer_HTTPSProtocolFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				// Non-TLS endpoint: drop the connection as soon as the
+				// (unparseable) TLS ClientHello arrives.
+				time.Sleep(50 * time.Millisecond)
+				c.Close()
+			}(c)
+		}
+	}()
+
+	proxy := &models.Proxy{
+		Address:  ln.Addr().String(),
+		Protocol: "https",
+	}
+
+	if _, err := connectViaHTTPStandalone(proxy, "example.com:443", 10*time.Second); err == nil {
+		t.Fatal("expected TLS handshake error against a plaintext server")
+	}
+}
+
+// TestConnectViaHTTPStandalone_TLS_Rejected verifies that a non-200 CONNECT
+// reply from a TLS-wrapped upstream propagates the status line in the error.
+func TestConnectViaHTTPStandalone_TLS_Rejected(t *testing.T) {
+	ln := startTLSConnectProxy(t, "HTTP/1.1 403 Forbidden\r\n\r\n")
+	defer ln.Close()
+
+	proxy := &models.Proxy{
+		Address:  ln.Addr().String(),
+		Protocol: "https",
+	}
+
+	_, err := connectViaHTTPStandalone(proxy, "example.com:443", 10*time.Second)
+	if err == nil {
+		t.Fatal("expected error for rejected CONNECT")
+	}
+	if !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 in error, got: %v", err)
 	}
 }
 
