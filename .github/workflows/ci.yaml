@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  core-tests:
+    name: Core (vet + tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Plain Postgres 17 matches the pg17 base of timescale/timescaledb used in
+        # docker-compose; test DDL avoids TimescaleDB-specific objects (hypertables),
+        # so no extension is needed here.
+        image: postgres:17
+        env:
+          POSTGRES_DB: rota_test
+          POSTGRES_USER: rota
+          POSTGRES_PASSWORD: rota
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rota"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+
+      - name: Vet
+        working-directory: core
+        run: go vet ./...
+
+      - name: Test
+        working-directory: core
+        env:
+          ROTA_TEST_DSN: postgres://rota:rota@localhost:5432/rota_test?sslmode=disable
+        # -p 1: packages share one test database (non-destructive DDL, per-test
+        # row cleanup), so they must not run in parallel against it.
+        run: go test -p 1 ./...
+
+  dashboard-lint:
+    name: Dashboard (lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: dashboard/pnpm-lock.yaml
+
+      - name: Install
+        working-directory: dashboard
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        working-directory: dashboard
+        run: pnpm lint
