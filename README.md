@@ -375,20 +375,31 @@ The system will:
 - Automatically look up GeoIP data for every new proxy
 - Re-sync all pools that have `Auto-sync` enabled
 
-### Byteful integration
+### Integrations
 
-Rota can import proxies straight from a [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) account, no list URL needed:
+Rota can import proxies straight from a provider's account, with no list URL
+needed. In **Sources**, click **Add source** and pick the provider as **Type**:
+the form shows that provider's fields. API keys are write-only. The API returns
+them masked, and leaving them empty on edit keeps the stored ones.
 
-1. Create an API key pair in the Byteful dashboard (**Developer → API keys**)
-2. In **Sources**, click **Add source** and set **Type** to **Byteful**
-3. Paste the public and private keys and pick the proxy types:
-   - **ISP / Datacenter**: every proxy on your account is imported with its own IP
-   - **Residential**: one rotating gateway entry on `residential.byteful.com` (host and port come from the API); Byteful picks a new exit IP per request, optionally limited to one country
-     - The gateway is a hostname, so GeoIP gives it no country and geo-filtered pools skip it. Add it to pools by hand or by tag.
-     - Only one residential source per protocol is allowed: every residential entry shares the same address.
-4. Choose HTTP or SOCKS5 and the refresh interval
+| Provider | Proxy types | Notes |
+|---|---|---|
+| [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | ISP, datacenter, residential | See below. Code ROTA10: 10% off residential |
 
-API keys are write-only: the API returns them masked, and leaving them empty on edit keeps the stored ones. New providers live in `core/internal/providers`: implement the `Provider` interface and register it.
+**Byteful**
+
+- Keys: create an API key pair under **Developer → API keys**.
+- **ISP / Datacenter:** every proxy on your account is imported with its own
+  IP.
+- **Residential:** one rotating gateway entry on `residential.byteful.com`
+  (host and port come from the API). Byteful picks a new exit IP per request,
+  optionally limited to one country. The gateway is a hostname, so GeoIP gives
+  it no country: add it to pools by hand or by tag. Only one residential source
+  per protocol is allowed.
+
+**Are you a proxy provider?** An integration is one Go file and one SVG logo,
+with no dashboard code. See [docs/providers.md](docs/providers.md) and open a
+PR.
 
 ### Geo Distribution & Pools
 

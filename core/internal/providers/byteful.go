@@ -55,7 +55,7 @@ func (b *byteful) Info() Info {
 		Promo:       "Use code ROTA10: 10% off residential proxies.",
 		Sponsor:     true,
 		Fields: []Field{
-			{Key: "public_key", Label: "Public API key", Type: FieldSecret, Required: true},
+			{Key: "public_key", Label: "Public API key", Type: FieldSecret, Required: true, Help: "In your Byteful dashboard under Developer → API keys."},
 			{Key: "private_key", Label: "Private API key", Type: FieldSecret, Required: true},
 			{Key: "proxy_types", Label: "Proxy types", Type: FieldMultiSelect, Required: true, Options: []Option{
 				{Value: "isp", Label: "ISP"},

@@ -214,16 +214,33 @@ export interface ProxyTestResult {
 }
 
 // ── Proxy Sources ──────────────────────────────────────────────────────────
-// Provider-backed sources (core/internal/providers). Secrets come back masked.
-export type SourceProvider = "byteful"
+// Provider-backed sources (core/internal/providers). The backend describes
+// each provider's config fields; secrets come back masked.
+export type SourceProvider = string
 
-export interface BytefulConfig {
-  public_key: string
-  private_key: string
-  proxy_types: ("isp" | "datacenter" | "residential")[]
-  protocol?: "http" | "socks5"
-  country?: string
+export type ProviderFieldType = "text" | "secret" | "select" | "multiselect" | "country" | "number" | "bool"
+
+export interface ProviderField {
+  key: string
+  label: string
+  type: ProviderFieldType
+  required: boolean
+  options?: { value: string; label: string }[]
+  default?: unknown
+  help?: string
 }
+
+export interface ProviderInfo {
+  id: string
+  name: string
+  description: string
+  website: string
+  promo?: string
+  sponsor: boolean
+  fields: ProviderField[]
+}
+
+export type ProviderConfig = Record<string, unknown>
 
 export interface ProxySource {
   id: number
@@ -231,7 +248,7 @@ export interface ProxySource {
   url: string
   protocol: "http" | "https" | "socks4" | "socks4a" | "socks5"
   provider?: SourceProvider
-  provider_config?: BytefulConfig
+  provider_config?: ProviderConfig
   enabled: boolean
   interval_minutes: number
   last_fetched_at?: string
@@ -249,7 +266,7 @@ export interface CreateSourceRequest {
   url: string
   protocol: "http" | "https" | "socks4" | "socks4a" | "socks5"
   provider?: SourceProvider
-  provider_config?: BytefulConfig
+  provider_config?: ProviderConfig
   enabled: boolean
   interval_minutes: number
   cleanup_enabled?: boolean
@@ -260,7 +277,7 @@ export interface UpdateSourceRequest {
   name?: string
   url?: string
   protocol?: string
-  provider_config?: BytefulConfig // empty or masked keys keep the stored ones
+  provider_config?: ProviderConfig // empty or masked keys keep the stored ones
   enabled?: boolean
   interval_minutes?: number
   cleanup_enabled?: boolean

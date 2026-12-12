@@ -29,6 +29,7 @@ import {
   PoolAlertRule,
   CreatePoolAlertRuleRequest,
   HealthStatus,
+  ProviderInfo,
 } from "./types"
 
 // Empty by default → same-origin: the browser calls /api and /ws on whatever
@@ -355,6 +356,15 @@ class ApiClient {
   }
 
   // ── Proxy Sources ─────────────────────────────────────────────────────────
+  async getProviders(): Promise<{ providers: ProviderInfo[] }> {
+    return this.request("/api/v1/providers")
+  }
+
+  // Public endpoint: usable directly as an <img> src.
+  providerLogoUrl(id: string): string {
+    return `${this.baseUrl}/api/v1/providers/${encodeURIComponent(id)}/logo`
+  }
+
   async getSources(): Promise<{ sources: ProxySource[] }> {
     return this.request("/api/v1/sources")
   }
