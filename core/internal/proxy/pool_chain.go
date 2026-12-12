@@ -127,7 +127,11 @@ func (c *PoolChain) SendWithRetry(
 	}
 
 	var lastErr error
+	canRetry := guardBody(req)
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if lastErr != nil && !canRetry() {
+			return nil, 0, fmt.Errorf("request body already sent, not retrying: %w", lastErr)
+		}
 		selectedProxy, selIdx, err := c.pickProxy(ctx, tried)
 		if err != nil {
 			return nil, 0, fmt.Errorf("no proxy available: %w", lastErr)
@@ -141,7 +145,7 @@ func (c *PoolChain) SendWithRetry(
 			"proxy", selectedProxy.Address,
 		)
 
-		transport, err := CreateProxyTransport(selectedProxy)
+		transport, err := GetOrCreateTransport(selectedProxy)
 		if err != nil {
 			// Transport-build failure is a local/config error, not a proxy fault —
 			// do not count it toward eviction (AUD-11).

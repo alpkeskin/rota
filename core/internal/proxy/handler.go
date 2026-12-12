@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/models"
@@ -322,8 +323,12 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 
 	var lastErr error
 	triedProxies := make(map[int]bool)
+	canRetry := guardBody(req)
 
 	for fallbackAttempt := 0; fallbackAttempt < maxFallbackRetries; fallbackAttempt++ {
+		if lastErr != nil && !canRetry() {
+			break
+		}
 		selectedProxy, err := selector.Select(ctx)
 		if err != nil {
 			return nil, 0, fmt.Errorf("no proxy available: %w", err)
@@ -341,7 +346,7 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 			"fallback_attempt", fallbackAttempt+1,
 		)
 
-		resp, err := h.tryProxyWithRetries(req, ctx, selectedProxy, perProxyRetries)
+		resp, err := h.tryProxyWithRetries(req, ctx, selectedProxy, perProxyRetries, canRetry)
 		if err != nil {
 			lastErr = fmt.Errorf("proxy %s failed after %d retries: %w", selectedProxy.Address, perProxyRetries, err)
 			h.logger.Warn("proxy failed after all retries",
@@ -381,7 +386,7 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 }
 
 // tryProxyWithRetries attempts to send request through a specific proxy with retries
-func (h *UpstreamProxyHandler) tryProxyWithRetries(req *http.Request, ctx context.Context, selectedProxy *models.Proxy, maxRetries int) (*http.Response, error) {
+func (h *UpstreamProxyHandler) tryProxyWithRetries(req *http.Request, ctx context.Context, selectedProxy *models.Proxy, maxRetries int, canRetry func() bool) (*http.Response, error) {
 	var lastErr error
 	settings := h.getSettings()
 
@@ -417,8 +422,8 @@ func (h *UpstreamProxyHandler) tryProxyWithRetries(req *http.Request, ctx contex
 				resp.Body.Close() //nolint:errcheck
 			}
 			lastErr = fmt.Errorf("proxy %s failed: %w", selectedProxy.Address, err)
-			if retry < maxRetries-1 {
-				continue
+			if !canRetry() {
+				return nil, lastErr
 			}
 		} else {
 			return resp, nil
@@ -426,6 +431,34 @@ func (h *UpstreamProxyHandler) tryProxyWithRetries(req *http.Request, ctx contex
 	}
 
 	return nil, lastErr
+}
+
+// replayableBody shields a request body from the transport's Close, so an
+// attempt that failed before sending any of it can be retried with all of it.
+type replayableBody struct {
+	r    io.Reader
+	read atomic.Bool
+}
+
+func (b *replayableBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if n > 0 {
+		b.read.Store(true)
+	}
+	return n, err
+}
+
+func (b *replayableBody) Close() error { return nil }
+
+// guardBody wraps req.Body and returns a check for whether a retry may resend
+// it: once any byte went upstream, a retry would send a truncated body.
+func guardBody(req *http.Request) func() bool {
+	if req.Body == nil || req.Body == http.NoBody {
+		return func() bool { return true }
+	}
+	b := &replayableBody{r: req.Body}
+	req.Body = b
+	return func() bool { return !b.read.Load() }
 }
 
 // connectThroughProxy establishes a connection through upstream proxy with retry logic
