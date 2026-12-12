@@ -367,6 +367,7 @@ func (s *Server) setupRoutes() {
 
 		// Proxy Sources
 		r.Get("/providers", s.providerHandler.List)
+		r.Post("/providers/{id}/preview", s.providerHandler.Preview)
 		r.Get("/sources", s.sourceHandler.List)
 		r.Post("/sources", s.sourceHandler.Create)
 		r.Put("/sources/{id}", s.sourceHandler.Update)

@@ -64,3 +64,37 @@ func TestProviderLogo(t *testing.T) {
 		t.Errorf("unknown id: status %d, want 404", rec.Code)
 	}
 }
+
+func TestProviderPreview(t *testing.T) {
+	h := NewProviderHandler(logger.New("error"))
+	r := chi.NewRouter()
+	r.Post("/providers/{id}/preview", h.Preview)
+	post := func(id, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/providers/"+id+"/preview", strings.NewReader(body)))
+		return rec
+	}
+
+	cfg := `{"address":"gate.example.com:7000","protocol":"http","username":"user","password":"s3cret",
+	  "username_template":"{username}[-country-{country}][-session-{session}]",
+	  "password_template":"{password}[_lifetime-{ttl_minutes}m]"}`
+	rec := post("gateway", `{"config":`+cfg+`,"target":"country-us-session-abc123-ttl-30m"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "s3cret") {
+		t.Fatalf("preview leaked the stored password: %s", rec.Body)
+	}
+	var got struct{ Address, Username, Password string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if got.Username != "user-country-us-session-abc123" || got.Password != "********_lifetime-30m" || got.Address != "gate.example.com:7000" {
+		t.Errorf("preview = %+v", got)
+	}
+
+	if rec := post("gateway", `{"config":`+cfg+`,"target":"country-zz9"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad target: got %d, want 400", rec.Code)
+	}
+	if rec := post("byteful", `{"config":{},"target":"country-us"}`); rec.Code != http.StatusNotFound {
+		t.Errorf("non-previewer: got %d, want 404", rec.Code)
+	}
+}

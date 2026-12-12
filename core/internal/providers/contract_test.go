@@ -74,6 +74,7 @@ func TestProviderContract(t *testing.T) {
 func exampleConfig(t *testing.T, id string) json.RawMessage {
 	cfg, ok := map[string]string{
 		"byteful": `{"public_key":"a","private_key":"b","proxy_types":["residential","mobile"]}`,
+		"gateway": gatewayExample,
 	}[id]
 	if !ok {
 		t.Fatalf("add an exampleConfig case for %q", id)
