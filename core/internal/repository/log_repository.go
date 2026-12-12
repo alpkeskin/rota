@@ -135,7 +135,7 @@ func (r *LogRepository) List(ctx context.Context, page, limit int, level, search
 }
 
 // GetNewLogs retrieves logs with ID greater than lastID for streaming
-func (r *LogRepository) GetNewLogs(ctx context.Context, lastID int64, limit int, source string) ([]models.Log, int, error) {
+func (r *LogRepository) GetNewLogs(ctx context.Context, lastID int64, limit int, source string) ([]models.Log, error) {
 	// Build WHERE clause
 	whereClauses := []string{fmt.Sprintf("id > $1")}
 	args := []any{lastID}
@@ -148,13 +148,6 @@ func (r *LogRepository) GetNewLogs(ctx context.Context, lastID int64, limit int,
 	}
 
 	whereClause := "WHERE " + strings.Join(whereClauses, " AND ")
-
-	// Count total
-	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM logs %s", whereClause)
-	var total int
-	if err := r.db.Pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("failed to count logs: %w", err)
-	}
 
 	// Get logs ordered by ID ascending to get them in chronological order
 	query := fmt.Sprintf(`
@@ -169,7 +162,7 @@ func (r *LogRepository) GetNewLogs(ctx context.Context, lastID int64, limit int,
 
 	rows, err := r.db.Pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to list logs: %w", err)
+		return nil, fmt.Errorf("failed to list logs: %w", err)
 	}
 	defer rows.Close()
 
@@ -180,19 +173,19 @@ func (r *LogRepository) GetNewLogs(ctx context.Context, lastID int64, limit int,
 
 		err := rows.Scan(&l.ID, &l.Timestamp, &l.Level, &l.Message, &l.Details, &metadataJSON)
 		if err != nil {
-			return nil, 0, fmt.Errorf("failed to scan log: %w", err)
+			return nil, fmt.Errorf("failed to scan log: %w", err)
 		}
 
 		if metadataJSON != nil {
 			if err := json.Unmarshal(metadataJSON, &l.Metadata); err != nil {
-				return nil, 0, fmt.Errorf("failed to unmarshal metadata: %w", err)
+				return nil, fmt.Errorf("failed to unmarshal metadata: %w", err)
 			}
 		}
 
 		logs = append(logs, l)
 	}
 
-	return logs, total, nil
+	return logs, nil
 }
 
 // DeleteOlderThan deletes logs older than the specified duration
