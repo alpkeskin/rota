@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -227,6 +228,131 @@ func (h *SourceHandler) RefreshBalance(w http.ResponseWriter, r *http.Request) {
 	}
 	redactSource(src)
 	writeJSON(w, http.StatusOK, src)
+}
+
+// sourceFromPath reads {id} and checks the source exists; it writes the
+// error response and returns false otherwise.
+func (h *SourceHandler) sourceFromPath(w http.ResponseWriter, r *http.Request) (int, bool) {
+	id, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
+		return 0, false
+	}
+	src, err := h.sourceRepo.GetByID(r.Context(), id)
+	if err != nil {
+		h.logger.Error("failed to load source", "source_id", id, "error", err)
+		http.Error(w, `{"error":"failed to load source"}`, http.StatusInternalServerError)
+		return 0, false
+	}
+	if src == nil {
+		http.Error(w, `{"error":"source not found"}`, http.StatusNotFound)
+		return 0, false
+	}
+	return id, true
+}
+
+// ListAlertRules returns the source's low-balance alert rules.
+//
+//	@Summary	List a source's low-balance alert rules
+//	@Tags		sources
+//	@Produce	json
+//	@Param		id	path	int	true	"Source ID"
+//	@Success	200	{array}	models.SourceAlertRule
+//	@Failure	404
+//	@Security	BearerAuth
+//	@Router		/sources/{id}/alert-rules [get]
+func (h *SourceHandler) ListAlertRules(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.sourceFromPath(w, r)
+	if !ok {
+		return
+	}
+	rules, err := h.sourceRepo.ListAlertRules(r.Context(), id)
+	if err != nil {
+		h.logger.Error("failed to list alert rules", "source_id", id, "error", err)
+		http.Error(w, `{"error":"failed to list alert rules"}`, http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, rules)
+}
+
+// PutAlertRule creates or replaces the alert rule for one balance meter.
+//
+//	@Summary		Set a low-balance alert rule
+//	@Description	Fires a webhook when the meter drops below "below" (same unit as the meter; days left for date meters). Telegram bot URLs get a sendMessage call.
+//	@Tags			sources
+//	@Accept			json
+//	@Produce		json
+//	@Param			id			path	int									true	"Source ID"
+//	@Param			meter_key	path	string								true	"Meter key, e.g. credit"
+//	@Param			body		body	models.UpsertSourceAlertRuleRequest	true	"Rule"
+//	@Success		200	{object}	models.SourceAlertRule
+//	@Failure		400
+//	@Failure		404
+//	@Security		BearerAuth
+//	@Router			/sources/{id}/alert-rules/{meter_key} [put]
+func (h *SourceHandler) PutAlertRule(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.sourceFromPath(w, r)
+	if !ok {
+		return
+	}
+	var req models.UpsertSourceAlertRuleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+		return
+	}
+	if req.WebhookMethod == "" {
+		req.WebhookMethod = http.MethodPost
+	}
+	if req.CooldownMinutes < 1 {
+		req.CooldownMinutes = 60
+	}
+	u, err := url.Parse(req.WebhookURL)
+	switch {
+	case req.Below < 0:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "below can't be negative"})
+		return
+	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "webhook_url must be an http or https URL"})
+		return
+	case req.WebhookMethod != http.MethodPost && req.WebhookMethod != http.MethodGet:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "webhook_method must be POST or GET"})
+		return
+	}
+	rule, err := h.sourceRepo.UpsertAlertRule(r.Context(), id, chi.URLParam(r, "meter_key"), req)
+	if err != nil {
+		h.logger.Error("failed to save alert rule", "source_id", id, "error", err)
+		http.Error(w, `{"error":"failed to save alert rule"}`, http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, rule)
+}
+
+// DeleteAlertRule removes the alert rule for one balance meter.
+//
+//	@Summary	Delete a low-balance alert rule
+//	@Tags		sources
+//	@Param		id			path	int		true	"Source ID"
+//	@Param		meter_key	path	string	true	"Meter key"
+//	@Success	204
+//	@Failure	404
+//	@Security	BearerAuth
+//	@Router		/sources/{id}/alert-rules/{meter_key} [delete]
+func (h *SourceHandler) DeleteAlertRule(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.sourceFromPath(w, r)
+	if !ok {
+		return
+	}
+	deleted, err := h.sourceRepo.DeleteAlertRule(r.Context(), id, chi.URLParam(r, "meter_key"))
+	if err != nil {
+		h.logger.Error("failed to delete alert rule", "source_id", id, "error", err)
+		http.Error(w, `{"error":"failed to delete alert rule"}`, http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		http.Error(w, `{"error":"alert rule not found"}`, http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // EnrichGeo queues geo enrichment for all ungeotagged proxies. The geo

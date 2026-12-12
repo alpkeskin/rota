@@ -1,9 +1,7 @@
 package services
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -124,20 +122,9 @@ func redactWebhookURL(raw string) string {
 	return u.Scheme + "://" + u.Host + path
 }
 
-// fire sends the webhook request for a triggered alert rule.
-//
-// Telegram Bot API endpoints are detected by host and translated into a
-// sendMessage call, since Telegram won't accept the generic JSON payload
-// (issue #31). For a group topic, configure the webhook URL as:
-//
-//	https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<ID>&message_thread_id=<TOPIC_ID>
-//
-// Any other host receives the generic PoolAlertPayload JSON as before.
+// fire sends the webhook for a triggered alert rule (Telegram-aware, see
+// sendWebhook).
 func (w *AlertWatcher) fire(ctx context.Context, rule models.PoolAlertRule, pool models.ProxyPool) error {
-	if u, err := url.Parse(rule.WebhookURL); err == nil && strings.EqualFold(u.Hostname(), "api.telegram.org") {
-		return w.fireTelegram(ctx, rule, pool, u)
-	}
-
 	payload := models.PoolAlertPayload{
 		Event:         "pool.degraded",
 		PoolID:        pool.ID,
@@ -147,102 +134,13 @@ func (w *AlertWatcher) fire(ctx context.Context, rule models.PoolAlertRule, pool
 		Threshold:     rule.MinActiveProxies,
 		FiredAt:       time.Now().UTC(),
 	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal payload: %w", err)
-	}
-
-	method := rule.WebhookMethod
-	if method == "" {
-		method = "POST"
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, rule.WebhookURL, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Rota-AlertWatcher/1.0")
-
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("http request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
-	}
-
-	w.log.Info("pool alert webhook fired",
-		"rule_id", rule.ID,
-		"pool_id", pool.ID,
-		"status", resp.StatusCode,
-	)
-	return nil
-}
-
-// fireTelegram sends the alert as a Telegram Bot API sendMessage call.
-// chat_id (required) and optional message_thread_id (for group topics) are read
-// from the configured webhook URL's query string; the bot token stays in the
-// URL path. See fire() for the expected URL format (issue #31).
-func (w *AlertWatcher) fireTelegram(ctx context.Context, rule models.PoolAlertRule, pool models.ProxyPool, u *url.URL) error {
-	q := u.Query()
-	chatID := q.Get("chat_id")
-	if chatID == "" {
-		return fmt.Errorf("telegram webhook missing chat_id query parameter")
-	}
-
 	text := fmt.Sprintf(
 		"🔴 Rota pool alert\nPool: %s (#%d)\nActive proxies: %d / %d\nThreshold: %d",
 		pool.Name, pool.ID, pool.ActiveProxies, pool.TotalProxies, rule.MinActiveProxies,
 	)
-
-	msg := map[string]any{
-		"chat_id": chatID,
-		"text":    text,
+	if err := sendWebhook(ctx, w.client, rule.WebhookMethod, rule.WebhookURL, payload, text); err != nil {
+		return err
 	}
-	if tid := q.Get("message_thread_id"); tid != "" {
-		msg["message_thread_id"] = tid
-	}
-
-	body, err := json.Marshal(msg)
-	if err != nil {
-		return fmt.Errorf("marshal telegram message: %w", err)
-	}
-
-	// Telegram requires the bot token path segment to be prefixed with "bot"
-	// (e.g. /bot<TOKEN>/sendMessage). Users commonly paste the token without it,
-	// which makes the API return 404 — auto-correct it so the alert still works.
-	path := u.Path
-	if !strings.HasPrefix(path, "/bot") {
-		path = "/bot" + strings.TrimPrefix(path, "/")
-	}
-
-	// Send to the bare endpoint (scheme+host+path) — query params carried the
-	// routing info we've now folded into the JSON body.
-	endpoint := u.Scheme + "://" + u.Host + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build telegram request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("telegram request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("telegram returned HTTP %d", resp.StatusCode)
-	}
-
-	w.log.Info("pool alert telegram fired",
-		"rule_id", rule.ID,
-		"pool_id", pool.ID,
-		"status", resp.StatusCode,
-	)
+	w.log.Info("pool alert webhook fired", "rule_id", rule.ID, "pool_id", pool.ID)
 	return nil
 }

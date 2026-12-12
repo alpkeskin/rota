@@ -58,3 +58,26 @@ type UpdateProxySourceRequest struct {
 	CleanupEnabled  *bool           `json:"cleanup_enabled"`
 	CleanupDays     int             `json:"cleanup_days" validate:"omitempty,min=1,max=365"`
 }
+
+// SourceAlertRule fires a webhook when a source's balance meter drops below
+// Below (same unit as the meter; days left for date meters).
+type SourceAlertRule struct {
+	ID              int        `json:"id"`
+	SourceID        int        `json:"source_id"`
+	MeterKey        string     `json:"meter_key"`
+	Below           int64      `json:"below"`
+	Enabled         bool       `json:"enabled"`
+	WebhookURL      string     `json:"webhook_url"`
+	WebhookMethod   string     `json:"webhook_method"`
+	CooldownMinutes int        `json:"cooldown_minutes"`
+	LastFiredAt     *time.Time `json:"last_fired_at,omitempty"`
+}
+
+// UpsertSourceAlertRuleRequest creates or replaces the rule for one meter.
+type UpsertSourceAlertRuleRequest struct {
+	Enabled         bool   `json:"enabled"`
+	Below           int64  `json:"below"`
+	WebhookURL      string `json:"webhook_url"`
+	WebhookMethod   string `json:"webhook_method"`
+	CooldownMinutes int    `json:"cooldown_minutes"`
+}

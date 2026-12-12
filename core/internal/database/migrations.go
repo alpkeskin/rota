@@ -606,6 +606,27 @@ var migrations = []Migration{
 			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS balance;
 		`,
 	},
+	{
+		Version:     30,
+		Description: "Low-balance alert rules per source meter",
+		Up: `
+			CREATE TABLE IF NOT EXISTS source_alert_rules (
+				id               SERIAL PRIMARY KEY,
+				source_id        INTEGER NOT NULL REFERENCES proxy_sources(id) ON DELETE CASCADE,
+				meter_key        VARCHAR(64) NOT NULL,
+				below            BIGINT NOT NULL,
+				enabled          BOOLEAN NOT NULL DEFAULT true,
+				webhook_url      TEXT NOT NULL,
+				webhook_method   VARCHAR(10) NOT NULL DEFAULT 'POST',
+				cooldown_minutes INTEGER NOT NULL DEFAULT 60,
+				last_fired_at    TIMESTAMPTZ,
+				created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+				updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+				UNIQUE (source_id, meter_key)
+			);
+		`,
+		Down: `DROP TABLE IF EXISTS source_alert_rules;`,
+	},
 }
 
 // Migrate runs all pending migrations

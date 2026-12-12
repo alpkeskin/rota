@@ -246,3 +246,62 @@ func (r *SourceRepository) SetBalance(ctx context.Context, id int, meters []prov
 	}
 	return nil
 }
+
+const alertRuleColumns = `id, source_id, meter_key, below, enabled, webhook_url, webhook_method, cooldown_minutes, last_fired_at`
+
+func scanAlertRule(r rowScanner, a *models.SourceAlertRule) error {
+	return r.Scan(&a.ID, &a.SourceID, &a.MeterKey, &a.Below, &a.Enabled, &a.WebhookURL, &a.WebhookMethod, &a.CooldownMinutes, &a.LastFiredAt)
+}
+
+// ListAlertRules returns a source's low-balance rules.
+func (r *SourceRepository) ListAlertRules(ctx context.Context, sourceID int) ([]models.SourceAlertRule, error) {
+	rows, err := r.db.Pool.Query(ctx, `SELECT `+alertRuleColumns+` FROM source_alert_rules WHERE source_id = $1 ORDER BY meter_key`, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list alert rules: %w", err)
+	}
+	defer rows.Close()
+	rules := []models.SourceAlertRule{}
+	for rows.Next() {
+		var a models.SourceAlertRule
+		if err := scanAlertRule(rows, &a); err != nil {
+			return nil, fmt.Errorf("scan alert rule: %w", err)
+		}
+		rules = append(rules, a)
+	}
+	return rules, rows.Err()
+}
+
+// UpsertAlertRule creates or replaces the rule for (source, meter). A
+// replaced rule keeps its last_fired_at, so editing doesn't re-fire at once.
+func (r *SourceRepository) UpsertAlertRule(ctx context.Context, sourceID int, meterKey string, req models.UpsertSourceAlertRuleRequest) (*models.SourceAlertRule, error) {
+	var a models.SourceAlertRule
+	err := scanAlertRule(r.db.Pool.QueryRow(ctx, `
+		INSERT INTO source_alert_rules (source_id, meter_key, below, enabled, webhook_url, webhook_method, cooldown_minutes)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (source_id, meter_key) DO UPDATE SET
+			below = EXCLUDED.below, enabled = EXCLUDED.enabled, webhook_url = EXCLUDED.webhook_url,
+			webhook_method = EXCLUDED.webhook_method, cooldown_minutes = EXCLUDED.cooldown_minutes, updated_at = NOW()
+		RETURNING `+alertRuleColumns,
+		sourceID, meterKey, req.Below, req.Enabled, req.WebhookURL, req.WebhookMethod, req.CooldownMinutes), &a)
+	if err != nil {
+		return nil, fmt.Errorf("upsert alert rule: %w", err)
+	}
+	return &a, nil
+}
+
+// DeleteAlertRule removes a rule; false when there was none.
+func (r *SourceRepository) DeleteAlertRule(ctx context.Context, sourceID int, meterKey string) (bool, error) {
+	tag, err := r.db.Pool.Exec(ctx, `DELETE FROM source_alert_rules WHERE source_id = $1 AND meter_key = $2`, sourceID, meterKey)
+	if err != nil {
+		return false, fmt.Errorf("delete alert rule: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// MarkAlertFired records when a rule last sent its webhook.
+func (r *SourceRepository) MarkAlertFired(ctx context.Context, ruleID int, at time.Time) error {
+	if _, err := r.db.Pool.Exec(ctx, `UPDATE source_alert_rules SET last_fired_at = $2 WHERE id = $1`, ruleID, at); err != nil {
+		return fmt.Errorf("mark alert fired: %w", err)
+	}
+	return nil
+}
