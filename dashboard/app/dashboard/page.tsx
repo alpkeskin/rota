@@ -82,6 +82,7 @@ function OverviewPage() {
   const rateTone: Stat["tone"] = !stats || stats.total_requests === 0 ? "default" : rate >= 90 ? "good" : rate >= 70 ? "warning" : "critical"
   const operational = stats && stats.total_proxies > 0 ? (stats.active_proxies / stats.total_proxies) * 100 : 0
 
+  const traffic = !!stats && stats.total_requests > 0
   const headline: Stat[] = [
     {
       label: "Active proxies",
@@ -96,16 +97,18 @@ function OverviewPage() {
     },
     {
       label: "Success rate",
-      value: stats ? percent(stats.avg_success_rate) : "—",
-      hint: stats ? `${signedPercent(stats.success_rate_growth)} vs yesterday` : undefined,
+      value: stats && traffic ? percent(stats.avg_success_rate) : "—",
+      hint: !stats ? undefined : traffic ? `${signedPercent(stats.success_rate_growth)} vs yesterday` : "no requests yet",
       tone: rateTone,
     },
     {
       label: "Avg response",
-      value: stats ? ms(stats.avg_response_time) : "—",
-      hint: stats
-        ? `${stats.response_time_delta > 0 ? "+" : stats.response_time_delta < 0 ? "−" : ""}${count(Math.abs(stats.response_time_delta))} ms vs yesterday`
-        : undefined,
+      value: stats && traffic ? ms(stats.avg_response_time) : "—",
+      hint: !stats
+        ? undefined
+        : traffic
+          ? `${stats.response_time_delta > 0 ? "+" : stats.response_time_delta < 0 ? "−" : ""}${count(Math.abs(stats.response_time_delta))} ms vs yesterday`
+          : "no requests yet",
     },
   ]
 
@@ -172,7 +175,7 @@ function OverviewPage() {
           </span>
         </div>
         {responseTime.length === 0 ? (
-          <p className="text-muted-foreground py-8 text-center">No requests in this range — nothing to average yet.</p>
+          <p className="text-muted-foreground py-8 text-center">No requests in this range, so there is nothing to average yet.</p>
         ) : (
           <ChartContainer config={responseConfig} className="aspect-auto h-[11rem] w-full">
             <AreaChart data={responseTime} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
@@ -202,7 +205,7 @@ function OverviewPage() {
 
       <Section
         title="Outcomes"
-        description={`${rangeHint} Each bar is one bucket split into succeeded and failed share of its requests — shares, not counts.`}
+        description={`${rangeHint} Each bar is one bucket split into succeeded and failed share of its requests: shares, not counts.`}
         actions={
           <Link href="/dashboard/logs" className="text-muted-foreground hover:text-foreground font-medium">
             Open logs →

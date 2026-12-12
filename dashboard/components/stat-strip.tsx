@@ -37,7 +37,7 @@ export function StatStrip({ stats, columns = 6 }: { stats: Stat[]; columns?: 3 |
           <dd className={cn("num mt-1 text-[1.375rem] leading-none font-semibold", tones[s.tone ?? "default"])}>
             {s.value ?? "—"}
           </dd>
-          {s.hint && <p className="text-muted-foreground mt-1.5 text-[0.6875rem] leading-4">{s.hint}</p>}
+          {s.hint && <dd className="text-muted-foreground mt-1.5 text-[0.6875rem] leading-4">{s.hint}</dd>}
         </div>
       ))}
     </dl>

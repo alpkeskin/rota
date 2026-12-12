@@ -151,7 +151,7 @@ export function GeoSelector({ countries, existingPools, onCreated }: Props) {
   const hasCountryPool = (cc: string) => existingPools.some((p) => p.country_code === cc && !p.city_name)
 
   if (countries.length === 0) {
-    return <EmptyLine>No geo data yet — import proxies, then run “Resolve GeoIP” on the Sources page.</EmptyLine>
+    return <EmptyLine>No geo data yet. Import proxies, then run “Resolve GeoIP” on the Sources page.</EmptyLine>
   }
 
   const row = "grid grid-cols-[auto_1fr_auto] items-center gap-3 px-4 py-2 md:px-6"

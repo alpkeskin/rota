@@ -309,7 +309,7 @@ function ProxiesPage() {
         const responseTime = result.response_time || result.duration || 0
         toast.success("Proxy is reachable", `${result.address} answered in ${responseTime} ms`)
       } else {
-        toast.error("Proxy test failed", `${result.address} — ${result.error || "Unknown error"}`)
+        toast.error("Proxy test failed", `${result.address}: ${result.error || "Unknown error"}`)
       }
       fetchProxies()
     } catch (error) {
@@ -517,7 +517,7 @@ function ProxiesPage() {
         {isLoading && data.length === 0 ? (
           <LoadingLine />
         ) : data.length === 0 ? (
-          <EmptyLine>{hasFilters ? "No proxy matches these filters." : "No proxies yet — add one or import a list."}</EmptyLine>
+          <EmptyLine>{hasFilters ? "No proxy matches these filters." : "No proxies yet. Add one or import a list."}</EmptyLine>
         ) : (
           <Table className={cn(isLoading && "opacity-60")}>
             <TableHeader>
@@ -571,10 +571,14 @@ function ProxiesPage() {
                     </TableCell>
                     <TableCell className="num text-right">{count(proxy.requests)}</TableCell>
                     <TableCell className="num text-right">
-                      <span className="inline-flex items-center gap-2">
-                        <UsageBar value={proxy.success_rate} className="w-12" />
-                        {percent(proxy.success_rate)}
-                      </span>
+                      {proxy.requests > 0 ? (
+                        <span className="inline-flex items-center gap-2">
+                          <UsageBar value={proxy.success_rate} className="w-12" />
+                          {percent(proxy.success_rate)}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
                     </TableCell>
                     <TableCell className="num text-right">{proxy.avg_response_time ? ms(proxy.avg_response_time) : "—"}</TableCell>
                     <TableCell className="text-muted-foreground" title={lastCheck ? formatDateTime(lastCheck) : undefined}>

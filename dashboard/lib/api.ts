@@ -39,6 +39,16 @@ import {
 // NEXT_PUBLIC_API_URL=http://localhost:8001 in dashboard/.env.local.
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || ""
 
+/** fetch, but a network failure says what failed instead of the browser's "Failed to fetch". */
+async function reach(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch (err) {
+    if (err instanceof TypeError) throw new Error("Can't reach the Rota API. Check that the core service is running, then try again.")
+    throw err
+  }
+}
+
 class ApiClient {
   private baseUrl: string
   private token: string | null = null
@@ -80,7 +90,7 @@ class ApiClient {
     options: RequestInit = {}
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`
-    const response = await fetch(url, {
+    const response = await reach(url, {
       ...options,
       headers: {
         ...this.getHeaders(),
@@ -245,7 +255,7 @@ class ApiClient {
     const params = new URLSearchParams({ format })
     if (status) params.append("status", status)
 
-    const response = await fetch(
+    const response = await reach(
       `${this.baseUrl}/api/v1/proxies/export?${params.toString()}`,
       {
         headers: this.getHeaders(),
@@ -302,7 +312,7 @@ class ApiClient {
       })
     }
 
-    const response = await fetch(
+    const response = await reach(
       `${this.baseUrl}/api/v1/logs/export?${searchParams.toString()}`,
       {
         headers: this.getHeaders(),
@@ -488,7 +498,7 @@ class ApiClient {
 
   // ── Pool Export ──────────────────────────────────────────────────────────
   async exportPool(poolId: number, format: "txt" | "csv" = "txt"): Promise<Blob> {
-    const response = await fetch(
+    const response = await reach(
       `${this.baseUrl}/api/v1/pools/${poolId}/export?format=${format}`,
       {
         headers: this.getHeaders(),

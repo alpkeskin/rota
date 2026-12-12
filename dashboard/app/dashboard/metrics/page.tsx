@@ -44,7 +44,7 @@ export default function MetricsPage() {
   const hasPipelines = Boolean(geo)
   const pressure =
     worst >= 90
-      ? { tone: "critical" as const, text: "A resource is above 90% — the core may start refusing work." }
+      ? { tone: "critical" as const, text: "A resource is above 90%; the core may start refusing work." }
       : worst >= 75
         ? { tone: "warning" as const, text: "A resource is above 75%; fine for now, worth watching." }
         : { tone: "good" as const, text: "Every resource is below 75%." }

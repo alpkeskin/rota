@@ -388,7 +388,7 @@ export default function UsersPage() {
                   <SelectValue placeholder="Select main pool" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">No pool — global rotation</SelectItem>
+                  <SelectItem value="none">No pool (global rotation)</SelectItem>
                   {pools.map((p) => (
                     <SelectItem key={p.id} value={p.id.toString()}>
                       {p.name} <span className="text-muted-foreground">({p.active_proxies}/{p.total_proxies} active)</span>
