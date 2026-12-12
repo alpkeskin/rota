@@ -38,7 +38,9 @@ type gatewayParsed struct {
 	maxTTL           time.Duration
 }
 
-var gatewayProtocols = []string{"http", "socks4", "socks5"}
+// gatewayProtocols leaves out socks4: it has no password and the dialer
+// never sends its user id, so a socks4 gateway can't be targeted.
+var gatewayProtocols = []string{"http", "socks5"}
 
 func (g *gateway) Info() Info {
 	tplHelp := "Placeholders: {username} {password} {country} {COUNTRY} {city} {session} {ttl_minutes} {ttl_seconds}. Put target placeholders inside [ ], which is left out when the request doesn't set them."
@@ -50,7 +52,7 @@ func (g *gateway) Info() Info {
 		Fields: []Field{
 			{Key: "address", Label: "Gateway address", Type: FieldText, Required: true, Help: "host:port, e.g. gate.example.com:7000"},
 			{Key: "protocol", Label: "Protocol", Type: FieldSelect, Required: true, Default: "http", Options: []Option{
-				{Value: "http", Label: "HTTP"}, {Value: "socks4", Label: "SOCKS4"}, {Value: "socks5", Label: "SOCKS5"},
+				{Value: "http", Label: "HTTP"}, {Value: "socks5", Label: "SOCKS5"},
 			}},
 			{Key: "username", Label: "Username", Type: FieldText},
 			{Key: "password", Label: "Password", Type: FieldSecret},
@@ -75,7 +77,7 @@ func (g *gateway) parse(raw json.RawMessage) (*gatewayParsed, error) {
 		return nil, errors.New("gateway: address must be host:port")
 	}
 	if !slices.Contains(gatewayProtocols, p.Protocol) {
-		return nil, errors.New("gateway: protocol must be http, socks4 or socks5")
+		return nil, errors.New("gateway: protocol must be http or socks5")
 	}
 	p.maxTTL = 1440 * time.Minute
 	if p.MaxTTLMinutes != nil {

@@ -2,12 +2,16 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 )
 
 // PoolSelector selects a proxy from a specific pool using the pool's rotation strategy.
@@ -17,21 +21,28 @@ type PoolSelector struct {
 	poolID int
 	method string // roundrobin | random | stick
 	stick  int    // stick_count
+	// defaultTarget is the pool's default residential target (nil = none).
+	defaultTarget *models.PoolTarget
 
 	mu          sync.Mutex
 	proxies     []*models.Proxy
 	rrIdx       int
 	stickIdx    int
 	stickServed int
+	// targeting maps proxy id to its source's targeting rules; a proxy
+	// missing from the map can't be targeted.
+	targeting map[int]*providers.Targeting
+	tIdx      int // round-robin position among targeted candidates
 }
 
 // NewPoolSelector creates a PoolSelector for the given pool.
 func NewPoolSelector(db *database.DB, pool models.ProxyPool) *PoolSelector {
 	return &PoolSelector{
-		db:     db,
-		poolID: pool.ID,
-		method: pool.RotationMethod,
-		stick:  pool.StickCount,
+		db:            db,
+		poolID:        pool.ID,
+		method:        pool.RotationMethod,
+		stick:         pool.StickCount,
+		defaultTarget: pool.DefaultTarget,
 	}
 }
 
@@ -40,9 +51,11 @@ func (ps *PoolSelector) Refresh(ctx context.Context) error {
 	rows, err := ps.db.Pool.Query(ctx, `
 		SELECT p.id, p.address, p.protocol, p.username, p.password,
 		       p.status, p.requests, p.successful_requests, p.failed_requests,
-		       p.avg_response_time, p.last_check, p.last_error, p.created_at, p.updated_at
+		       p.avg_response_time, p.last_check, p.last_error, p.created_at, p.updated_at,
+		       s.id, s.provider, s.provider_config
 		FROM proxies p
 		JOIN pool_proxies pp ON pp.proxy_id = p.id
+		LEFT JOIN proxy_sources s ON s.id = p.source_id
 		WHERE pp.pool_id = $1
 		  AND p.status IN ('active', 'idle')
 		ORDER BY p.id
@@ -53,21 +66,42 @@ func (ps *PoolSelector) Refresh(ctx context.Context) error {
 	defer rows.Close()
 
 	var proxies []*models.Proxy
+	targeting := map[int]*providers.Targeting{}
+	bySource := map[int]*providers.Targeting{} // one TargetingFor per source
 	for rows.Next() {
 		var p models.Proxy
+		var srcID *int
+		var provider *string
+		var cfg json.RawMessage
 		err := rows.Scan(
 			&p.ID, &p.Address, &p.Protocol, &p.Username, &p.Password,
 			&p.Status, &p.Requests, &p.SuccessfulRequests, &p.FailedRequests,
 			&p.AvgResponseTime, &p.LastCheck, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
+			&srcID, &provider, &cfg,
 		)
 		if err != nil {
 			return fmt.Errorf("pool selector scan: %w", err)
 		}
 		proxies = append(proxies, &p)
+		if srcID == nil || provider == nil {
+			continue
+		}
+		tg, seen := bySource[*srcID]
+		if !seen {
+			tg, err = providers.TargetingFor(*provider, cfg)
+			if err != nil {
+				tg = nil // a broken config makes the source untargetable, not the pool
+			}
+			bySource[*srcID] = tg
+		}
+		if tg != nil && (tg.Targetable == nil || tg.Targetable(upstreamOf(&p))) {
+			targeting[p.ID] = tg
+		}
 	}
 
 	ps.mu.Lock()
 	ps.proxies = proxies
+	ps.targeting = targeting
 	// fix out-of-bounds indices after refresh
 	if ps.rrIdx >= len(proxies) {
 		ps.rrIdx = 0
@@ -150,4 +184,71 @@ func (ps *PoolSelector) RemoveProxy(proxyID int) {
 			ps.stickServed = 0
 		}
 	}
+}
+
+// TargetError means no proxy in the user's pools can serve the target.
+type TargetError struct{ Missing []string }
+
+func (e *TargetError) Error() string {
+	if len(e.Missing) > 0 {
+		return "no proxy in your pools supports: " + strings.Join(e.Missing, ", ")
+	}
+	return "no live proxy in your pools supports this target"
+}
+
+// upstreamOf returns the proxy's stored address and credentials.
+func upstreamOf(p *models.Proxy) providers.Upstream {
+	u := providers.Upstream{Address: p.Address}
+	if p.Username != nil {
+		u.Username = *p.Username
+	}
+	if p.Password != nil {
+		u.Password = *p.Password
+	}
+	return u
+}
+
+// SelectFor picks a proxy that can serve t, rotating round-robin among the
+// capable ones (random for random pools). A zero t behaves like Select.
+// With no capable proxy it returns the keys no proxy here supports.
+func (ps *PoolSelector) SelectFor(ctx context.Context, t providers.Target, tried map[int]bool) (*models.Proxy, *providers.Targeting, []string, error) {
+	if t.IsZero() {
+		p, err := ps.Select(ctx)
+		return p, nil, nil, err
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	var candidates []*models.Proxy
+	var missing []string
+	anyTargetable := false
+	for _, p := range ps.proxies {
+		tg := ps.targeting[p.ID]
+		if tg == nil {
+			continue
+		}
+		m := tg.Supports(t)
+		if !anyTargetable {
+			missing, anyTargetable = m, true
+		} else {
+			missing = slices.DeleteFunc(missing, func(k string) bool { return !slices.Contains(m, k) })
+		}
+		if len(m) == 0 && !tried[p.ID] {
+			candidates = append(candidates, p)
+		}
+	}
+	if !anyTargetable {
+		missing = t.Keys()
+	}
+	if len(candidates) == 0 {
+		return nil, nil, missing, fmt.Errorf("pool %d has no proxy for this target", ps.poolID)
+	}
+	var p *models.Proxy
+	if ps.method == "random" {
+		p = candidates[rand.IntN(len(candidates))]
+	} else {
+		p = candidates[ps.tIdx%len(candidates)]
+		ps.tIdx++
+	}
+	return p, ps.targeting[p.ID], nil, nil
 }

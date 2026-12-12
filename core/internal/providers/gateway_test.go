@@ -26,6 +26,7 @@ func TestGatewayValidate(t *testing.T) {
 		`{"address":"gate.example.com","protocol":"http"}`,
 		`{"address":"gate.example.com:7000","protocol":"https"}`,
 		`{"address":"gate.example.com:7000","protocol":"ftp"}`,
+		`{"address":"gate.example.com:7000","protocol":"socks4"}`,
 		`{"address":"gate.example.com:7000","protocol":"http","username_template":"{username}-country-{country}"}`,
 		`{"address":"gate.example.com:7000","protocol":"http","username_template":"{nope}"}`,
 		`{"address":"gate.example.com:7000","protocol":"http","address_template":"[{country}.]gate.example.com"}`,

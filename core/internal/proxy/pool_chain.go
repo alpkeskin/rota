@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -65,25 +67,87 @@ func (c *PoolChain) Refresh(ctx context.Context) {
 	wg.Wait()
 }
 
+// pick is one selection: the stored proxy (stats and failures use its id)
+// and the proxy to dial, a rewritten copy when the request is targeted.
+type pick struct {
+	proxy    *models.Proxy
+	dial     *models.Proxy
+	selIdx   int
+	targeted bool
+}
+
 // pickProxy iterates through pool selectors until it finds an active proxy
-// that hasn't been tried yet. Returns (proxy, selectorIndex).
-func (c *PoolChain) pickProxy(ctx context.Context, tried map[int]bool) (*models.Proxy, int, error) {
+// that hasn't been tried yet. A pool with a target (the client's, or the
+// pool's default) only yields proxies that can serve it. When no pool can,
+// the error is a *TargetError naming the keys no proxy supports.
+func (c *PoolChain) pickProxy(ctx context.Context, tried map[int]bool) (pick, error) {
+	client := TargetFrom(ctx)
+	now := time.Now()
+	var missing []string
+	sawTarget := false
 	for i, sel := range c.selectors {
-		if !sel.HasActive() {
+		t := EffectiveTarget(sel.defaultTarget, client, c.userID, sel.poolID, now)
+		if t.IsZero() {
+			if !sel.HasActive() {
+				continue
+			}
+			// Try up to len(proxies) times to find an untried one in this pool
+			for attempt := 0; attempt < 10; attempt++ {
+				p, err := sel.Select(ctx)
+				if err != nil {
+					break
+				}
+				if !tried[p.ID] {
+					return pick{proxy: p, dial: p, selIdx: i}, nil
+				}
+			}
 			continue
 		}
-		// Try up to len(proxies) times to find an untried one in this pool
-		for attempt := 0; attempt < 10; attempt++ {
-			p, err := sel.Select(ctx)
+		for {
+			p, tg, m, err := sel.SelectFor(ctx, t, tried)
 			if err != nil {
+				if !sawTarget {
+					missing = m
+				} else {
+					missing = slices.DeleteFunc(missing, func(k string) bool { return !slices.Contains(m, k) })
+				}
+				sawTarget = true
 				break
 			}
-			if !tried[p.ID] {
-				return p, i, nil
+			up, err := tg.Apply(upstreamOf(p), t)
+			if err != nil {
+				tried[p.ID] = true // this proxy can't render the target; try another
+				continue
 			}
+			dial := *p
+			dial.Address = up.Address
+			dial.Username = optString(p.Username, up.Username)
+			dial.Password = optString(p.Password, up.Password)
+			return pick{proxy: p, dial: &dial, selIdx: i, targeted: true}, nil
 		}
 	}
-	return nil, -1, fmt.Errorf("no untried proxies available across all pools")
+	if sawTarget {
+		return pick{}, &TargetError{Missing: missing}
+	}
+	return pick{}, fmt.Errorf("no untried proxies available across all pools")
+}
+
+// optString keeps a nil credential nil when the rewrite left it empty.
+func optString(orig *string, v string) *string {
+	if orig == nil && v == "" {
+		return nil
+	}
+	return &v
+}
+
+// noProxyError is the error for a pick that found nothing: a target nobody
+// can serve when nothing was tried yet, else the last upstream failure.
+func noProxyError(pickErr, lastErr error) error {
+	var te *TargetError
+	if lastErr == nil && errors.As(pickErr, &te) {
+		return te
+	}
+	return fmt.Errorf("no proxy available: %w", lastErr)
 }
 
 // markFailed records a failure for the proxy and only removes it from its pool's
@@ -134,10 +198,11 @@ func (c *PoolChain) SendWithRetry(
 		if lastErr != nil && !canRetry() {
 			return nil, 0, fmt.Errorf("request body already sent, not retrying: %w", lastErr)
 		}
-		selectedProxy, selIdx, err := c.pickProxy(ctx, tried)
+		pk, err := c.pickProxy(ctx, tried)
 		if err != nil {
-			return nil, 0, fmt.Errorf("no proxy available: %w", lastErr)
+			return nil, 0, noProxyError(err, lastErr)
 		}
+		selectedProxy, selIdx := pk.proxy, pk.selIdx
 		tried[selectedProxy.ID] = true
 
 		log.Debug("pool chain: trying proxy",
@@ -145,9 +210,15 @@ func (c *PoolChain) SendWithRetry(
 			"max", maxAttempts,
 			"pool_idx", selIdx,
 			"proxy", selectedProxy.Address,
+			"targeted", pk.targeted,
 		)
 
-		transport, err := GetOrCreateTransport(selectedProxy)
+		var transport *http.Transport
+		if pk.targeted {
+			transport, err = targetedTransport(pk.dial)
+		} else {
+			transport, err = GetOrCreateTransport(selectedProxy)
+		}
 		if err != nil {
 			// Transport-build failure is a local/config error, not a proxy fault —
 			// do not count it toward eviction (AUD-11).
@@ -216,20 +287,21 @@ func (c *PoolChain) ConnectWithRetry(
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		selectedProxy, selIdx, err := c.pickProxy(ctx, tried)
+		pk, err := c.pickProxy(ctx, tried)
 		if err != nil {
-			return nil, 0, fmt.Errorf("no proxy available: %w", lastErr)
+			return nil, 0, noProxyError(err, lastErr)
 		}
+		selectedProxy, selIdx := pk.proxy, pk.selIdx
 		tried[selectedProxy.ID] = true
 
 		log.Debug("pool chain CONNECT: trying proxy",
 			"attempt", attempt+1,
 			"proxy", selectedProxy.Address,
 			"host", host,
+			"targeted", pk.targeted,
 		)
 
-		// Reuse the existing connectViaProxy logic via a temporary handler
-		conn, err := connectViaProxyStandalone(selectedProxy, host, rotationSettings)
+		conn, err := connectViaProxyStandalone(pk.dial, host, rotationSettings)
 		if err != nil {
 			lastErr = fmt.Errorf("CONNECT proxy %s attempt %d: %w", selectedProxy.Address, attempt+1, err)
 			log.Warn("pool chain CONNECT: failed", "proxy", selectedProxy.Address, "err", err)
