@@ -203,7 +203,15 @@ type Targeter interface {
   deterministic.
 
 **Byteful** (`byteful.go`): `Keys = [country, city, session, ttl]`,
-`MaxTTL = 24h`, `Targetable` = host is `residential.byteful.com`. `Apply`
+`MaxTTL = 24h`, `Targetable` = host is `residential.byteful.com` or
+`mobile.byteful.com`.
+
+Mobile proxies (user decision, 2026-12-13): `proxy_types` gains `mobile`.
+`Fetch` asks `GET /1.0/public/user/mobile/list` exactly like residential
+(`list_count=1`, `list_session_type=rotating`, `list_format`, optional
+`country_id`), giving one gateway line on `mobile.byteful.com:15678`. The
+docs list the same username segments for mobile, so `Apply` is shared. The
+`mobile_bytes` meter applies when `mobile` is selected. `Apply`
 rewrites only the username: base + `_c_<country>` + `_city_<city>` +
 `_s_<session>` + `_ttl_<n><m|h>` (TTL rounded up to whole minutes, shown as
 `h` when it divides evenly). Example: `alice` + {us, charlotte, abc, 30m} →
