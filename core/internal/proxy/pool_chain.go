@@ -138,7 +138,7 @@ func (c *PoolChain) SendWithRetry(
 		}
 		tried[selectedProxy.ID] = true
 
-		log.Info("pool chain: trying proxy",
+		log.Debug("pool chain: trying proxy",
 			"attempt", attempt+1,
 			"max", maxAttempts,
 			"pool_idx", selIdx,
@@ -189,7 +189,7 @@ func (c *PoolChain) SendWithRetry(
 		}
 
 		c.markSucceeded(selectedProxy.ID)
-		log.Info("pool chain: success",
+		log.Debug("pool chain: success",
 			"proxy", selectedProxy.Address,
 			"status", resp.StatusCode,
 		)
@@ -220,7 +220,7 @@ func (c *PoolChain) ConnectWithRetry(
 		}
 		tried[selectedProxy.ID] = true
 
-		log.Info("pool chain CONNECT: trying proxy",
+		log.Debug("pool chain CONNECT: trying proxy",
 			"attempt", attempt+1,
 			"proxy", selectedProxy.Address,
 			"host", host,
@@ -236,7 +236,7 @@ func (c *PoolChain) ConnectWithRetry(
 		}
 
 		c.markSucceeded(selectedProxy.ID)
-		log.Info("pool chain CONNECT: success", "proxy", selectedProxy.Address, "host", host)
+		log.Debug("pool chain CONNECT: success", "proxy", selectedProxy.Address, "host", host)
 		return conn, selectedProxy.ID, nil
 	}
 

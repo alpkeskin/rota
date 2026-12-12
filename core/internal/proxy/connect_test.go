@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +357,18 @@ func TestGlobalPoolConnectSupportsSocks4(t *testing.T) {
 	_, err := h.tryConnectWithRetries(&models.Proxy{Address: "127.0.0.1:1", Protocol: "socks4"}, "example.com:443", 1)
 	if err == nil || strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("err = %v, want a dial error, not unsupported protocol", err)
+	}
+}
+
+// TestRemoveHopByHopHeadersHonoursConnection: headers named in Connection are
+// hop-by-hop too (RFC 7230 §6.1) and must not reach the upstream.
+func TestRemoveHopByHopHeadersHonoursConnection(t *testing.T) {
+	req, _ := http.NewRequest("GET", "http://example.test/", nil)
+	req.Header.Set("Connection", "keep-alive, X-Private")
+	req.Header.Set("X-Private", "secret")
+	req.Header.Set("X-Public", "ok")
+	(&UpstreamProxyHandler{}).removeHopByHopHeaders(req)
+	if req.Header.Get("X-Private") != "" || req.Header.Get("Connection") != "" || req.Header.Get("X-Public") != "ok" {
+		t.Fatalf("headers after strip: %v", req.Header)
 	}
 }

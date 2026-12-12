@@ -109,34 +109,8 @@ func (h *UpstreamProxyHandler) HandleHTTPRequest(w http.ResponseWriter, r *http.
 	resp, proxyID, err := h.sendWithRetry(r, r.Context())
 	duration := int(time.Since(startTime).Milliseconds())
 
-	// Record the request
 	if proxyID > 0 {
-		record := RequestRecord{
-			ProxyID:      proxyID,
-			ProxyAddress: "",
-			RequestedURL: r.URL.String(),
-			Method:       r.Method,
-			Success:      err == nil && resp != nil,
-			Timestamp:    startTime,
-		}
-		// Only record response time for successful requests so failures don't
-		// pollute avg_response_time / MaxResponseTime toward 0 (AUD-38).
-		if record.Success {
-			record.ResponseTime = duration
-		}
-		if resp != nil {
-			record.StatusCode = resp.StatusCode
-		}
-		if err != nil {
-			record.ErrorMessage = err.Error()
-		}
-		go func() {
-			recordCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if recordErr := h.tracker.RecordRequest(recordCtx, record); recordErr != nil {
-				h.logger.Error("failed to record request", "error", recordErr)
-			}
-		}()
+		h.recordAsync(proxyID, "", r.URL.String(), r.Method, resp, err, duration, startTime)
 	}
 
 	if err != nil {
@@ -235,24 +209,19 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 	// immediately must not be logged as a success (AUD-37). A healthy tunnel
 	// eventually returns nil (EOF) and is recorded as success.
 	if proxyID > 0 {
-		go func() {
-			recordCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			record := RequestRecord{
-				ProxyID:      proxyID,
-				ProxyAddress: "",
-				RequestedURL: "CONNECT://" + host,
-				Method:       "CONNECT",
-				Success:      copyErr == nil,
-				ResponseTime: duration,
-				StatusCode:   200,
-				Timestamp:    startTime,
-			}
-			if copyErr != nil {
-				record.ErrorMessage = copyErr.Error()
-			}
-			h.tracker.RecordRequest(recordCtx, record) //nolint:errcheck
-		}()
+		record := RequestRecord{
+			ProxyID:      proxyID,
+			RequestedURL: "CONNECT://" + host,
+			Method:       "CONNECT",
+			Success:      copyErr == nil,
+			ResponseTime: duration,
+			StatusCode:   200,
+			Timestamp:    startTime,
+		}
+		if copyErr != nil {
+			record.ErrorMessage = copyErr.Error()
+		}
+		h.tracker.RecordRequest(context.Background(), record) //nolint:errcheck
 	}
 }
 
@@ -353,26 +322,16 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 				"error", err,
 			)
 
-			go func() {
-				recordCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				record := RequestRecord{
-					ProxyID:      selectedProxy.ID,
-					ProxyAddress: selectedProxy.Address,
-					RequestedURL: req.URL.String(),
-					Method:       req.Method,
-					Success:      false,
-					ResponseTime: 0,
-					ErrorMessage: err.Error(),
-					Timestamp:    time.Now(),
-				}
-				// RecordRequest → updateProxyStats handles the 3-consecutive-failures
-				// threshold naturally. Do NOT call UpdateProxyStatus("failed") here —
-				// that bypasses the threshold and kills the proxy on first failure.
-				if recordErr := h.tracker.RecordRequest(recordCtx, record); recordErr != nil {
-					h.logger.Error("failed to record failed request", "error", recordErr)
-				}
-			}()
+			// The stats update applies the 3-consecutive-failures threshold;
+			// never mark the proxy failed directly on one failure.
+			h.tracker.RecordRequest(context.Background(), RequestRecord{ //nolint:errcheck
+				ProxyID:      selectedProxy.ID,
+				ProxyAddress: selectedProxy.Address,
+				RequestedURL: req.URL.String(),
+				Method:       req.Method,
+				ErrorMessage: err.Error(),
+				Timestamp:    time.Now(),
+			})
 
 			continue
 		}
@@ -496,21 +455,15 @@ func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Cont
 		if err != nil {
 			lastErr = fmt.Errorf("proxy %s failed after %d retries: %w", selectedProxy.Address, perProxyRetries, err)
 
-			go func(proxyID int, proxyAddr string, failedDuration int, failErr error) {
-				recordCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				record := RequestRecord{
-					ProxyID:      proxyID,
-					ProxyAddress: proxyAddr,
-					RequestedURL: "CONNECT://" + host,
-					Method:       "CONNECT",
-					Success:      false,
-					ResponseTime: failedDuration,
-					ErrorMessage: failErr.Error(),
-					Timestamp:    startTime,
-				}
-				h.tracker.RecordRequest(recordCtx, record) //nolint:errcheck
-			}(selectedProxy.ID, selectedProxy.Address, duration, err)
+			h.tracker.RecordRequest(context.Background(), RequestRecord{ //nolint:errcheck
+				ProxyID:      selectedProxy.ID,
+				ProxyAddress: selectedProxy.Address,
+				RequestedURL: "CONNECT://" + host,
+				Method:       "CONNECT",
+				ResponseTime: duration,
+				ErrorMessage: err.Error(),
+				Timestamp:    startTime,
+			})
 
 			continue
 		}
@@ -553,18 +506,21 @@ func (h *UpstreamProxyHandler) removeHopByHopHeaders(req *http.Request) {
 		"Upgrade",
 	}
 
+	// Headers named in Connection are hop-by-hop too; read it before deleting it.
+	for _, line := range req.Header.Values("Connection") {
+		for _, name := range strings.Split(line, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				req.Header.Del(name)
+			}
+		}
+	}
 	for _, header := range hopByHopHeaders {
 		req.Header.Del(header)
 	}
-
-	if connections := req.Header.Get("Connection"); connections != "" {
-		for _, connection := range strings.Split(connections, ",") {
-			req.Header.Del(strings.TrimSpace(connection))
-		}
-	}
 }
 
-// recordAsync records a proxy request asynchronously.
+// recordAsync queues a proxy request record; the tracker's batch writer makes
+// this a non-blocking channel send.
 func (h *UpstreamProxyHandler) recordAsync(proxyID int, proxyAddr, url, method string, resp *http.Response, reqErr error, duration int, ts time.Time) {
 	record := RequestRecord{
 		ProxyID:      proxyID,
@@ -585,9 +541,5 @@ func (h *UpstreamProxyHandler) recordAsync(proxyID int, proxyAddr, url, method s
 	if reqErr != nil {
 		record.ErrorMessage = reqErr.Error()
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		h.tracker.RecordRequest(ctx, record) //nolint:errcheck
-	}()
+	h.tracker.RecordRequest(context.Background(), record) //nolint:errcheck
 }
