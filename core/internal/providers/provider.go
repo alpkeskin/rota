@@ -4,25 +4,68 @@
 // list from a URL, the source service asks the provider for proxy lines and
 // runs them through the same import pipeline (upsert, geo, pool sync,
 // cleanup). Adding a provider means one file that implements Provider and
-// calls Register from init().
+// calls Register from init(), plus logos/<id>.svg. The dashboard builds the
+// source form from Info, so no frontend code is needed. See docs/providers.md.
 package providers
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 )
+
+// FieldType tells the dashboard which control to render for a config field.
+type FieldType string
+
+const (
+	FieldText        FieldType = "text"
+	FieldSecret      FieldType = "secret" // write-only: masked in responses, kept when left empty
+	FieldSelect      FieldType = "select"
+	FieldMultiSelect FieldType = "multiselect" // value is a JSON array of option values
+	FieldCountry     FieldType = "country"     // ISO 3166-1 alpha-2, lowercase
+	FieldNumber      FieldType = "number"
+	FieldBool        FieldType = "bool"
+)
+
+// Option is one choice of a select or multiselect field.
+type Option struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// Field describes one top-level key of a provider's config. It drives the
+// dashboard form only; Validate stays the authority on what is accepted.
+type Field struct {
+	Key      string    `json:"key"`
+	Label    string    `json:"label"`
+	Type     FieldType `json:"type"`
+	Required bool      `json:"required"`
+	Options  []Option  `json:"options,omitempty"`
+	Default  any       `json:"default,omitempty"`
+	Help     string    `json:"help,omitempty"`
+}
+
+// Info is what the dashboard shows about a provider.
+type Info struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Website     string  `json:"website"`         // signup link; UTM parameters allowed
+	Promo       string  `json:"promo,omitempty"` // e.g. a discount code
+	Sponsor     bool    `json:"sponsor"`         // sponsors are listed first and badged
+	Fields      []Field `json:"fields"`
+}
 
 // Provider fetches proxies from a provider's API.
 type Provider interface {
+	// Info describes the provider and its config fields.
+	Info() Info
 	// Validate checks a config before it is saved.
 	Validate(cfg json.RawMessage) error
 	// Fetch returns proxy lines in any form the source parser accepts
 	// (host:port, host:port:user:pass, scheme://user:pass@host:port, ...).
 	Fetch(ctx context.Context, cfg json.RawMessage) ([]string, error)
-	// SecretFields lists top-level config keys that are write-only: they are
-	// masked in API responses and kept when an update leaves them empty.
-	SecretFields() []string
 }
 
 // Exclusive is implemented by providers whose config can claim something only
@@ -34,12 +77,42 @@ type Exclusive interface {
 
 var registry = map[string]Provider{}
 
-// Register makes a provider available under id. Call it from init().
-func Register(id string, p Provider) {
+// Register makes a provider available under Info().ID. Call it from init().
+func Register(p Provider) {
+	id := p.Info().ID
+	if id == "" {
+		panic("providers: empty id")
+	}
 	if _, dup := registry[id]; dup {
 		panic("providers: duplicate id " + id)
 	}
 	registry[id] = p
+}
+
+// List returns every provider's Info: sponsors first, then by name.
+func List() []Info {
+	out := make([]Info, 0, len(registry))
+	for _, p := range registry {
+		out = append(out, p.Info())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Sponsor != out[j].Sponsor {
+			return out[i].Sponsor
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// secretFields returns the keys of p's secret fields.
+func secretFields(p Provider) []string {
+	var keys []string
+	for _, f := range p.Info().Fields {
+		if f.Type == FieldSecret {
+			keys = append(keys, f.Key)
+		}
+	}
+	return keys
 }
 
 // Get returns the provider registered under id.
@@ -65,7 +138,7 @@ func Redact(id string, cfg json.RawMessage) json.RawMessage {
 	if json.Unmarshal(cfg, &m) != nil {
 		return nil
 	}
-	for _, k := range p.SecretFields() {
+	for _, k := range secretFields(p) {
 		if s, _ := m[k].(string); s != "" {
 			m[k] = secretMask
 		}
@@ -88,7 +161,7 @@ func MergeSecrets(id string, prev, next json.RawMessage) (json.RawMessage, error
 	}
 	var o map[string]any
 	_ = json.Unmarshal(prev, &o)
-	for _, k := range p.SecretFields() {
+	for _, k := range secretFields(p) {
 		if s, _ := n[k].(string); s == "" || s == secretMask {
 			n[k] = o[k]
 		}

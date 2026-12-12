@@ -15,7 +15,7 @@ import (
 // Byteful (https://byteful.com) is Rota's sponsor. API reference:
 // https://documentation.byteful.com/api-introduction
 func init() {
-	Register("byteful", &byteful{
+	Register(&byteful{
 		baseURL: "https://api.byteful.com/1.0/public/user/",
 		client:  &http.Client{Timeout: 30 * time.Second},
 		backoff: time.Second,
@@ -46,7 +46,31 @@ const bytefulPerPage = 100
 // bytefulMaxPages caps list paging so a misbehaving API can't loop forever.
 const bytefulMaxPages = 1000
 
-func (b *byteful) SecretFields() []string { return []string{"public_key", "private_key"} }
+func (b *byteful) Info() Info {
+	return Info{
+		ID:          "byteful",
+		Name:        "Byteful",
+		Description: "Ethical residential, mobile, ISP and datacenter proxies, plus scraping and AI automation tools.",
+		Website:     "https://byteful.com/?utm_source=rota&utm_medium=dashboard&utm_campaign=rota_github_sponsorship",
+		Promo:       "Use code ROTA10: 10% off residential proxies.",
+		Sponsor:     true,
+		Fields: []Field{
+			{Key: "public_key", Label: "Public API key", Type: FieldSecret, Required: true},
+			{Key: "private_key", Label: "Private API key", Type: FieldSecret, Required: true},
+			{Key: "proxy_types", Label: "Proxy types", Type: FieldMultiSelect, Required: true, Options: []Option{
+				{Value: "isp", Label: "ISP"},
+				{Value: "datacenter", Label: "Datacenter"},
+				{Value: "residential", Label: "Residential"},
+			}},
+			{Key: "protocol", Label: "Protocol", Type: FieldSelect, Default: "http", Options: []Option{
+				{Value: "http", Label: "HTTP"},
+				{Value: "socks5", Label: "SOCKS5"},
+			}},
+			{Key: "country", Label: "Residential country", Type: FieldCountry,
+				Help: "Two-letter code, e.g. gb. Leave empty for any country. The gateway is a hostname, so GeoIP gives it no country: add it to pools by hand or by tag. One residential source per protocol."},
+		},
+	}
+}
 
 func (b *byteful) parse(raw json.RawMessage) (bytefulConfig, error) {
 	var c bytefulConfig
