@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,12 +15,24 @@ import (
 
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 )
 
 // userChainKey is the context key that carries the resolved *PoolChain.
 type userChainKey struct{}
+
+type targetKey struct{}
+
+// TargetContextKey holds the providers.Target parsed from the proxy username.
+var TargetContextKey = targetKey{}
+
+// TargetFrom returns the request's target, or a zero Target.
+func TargetFrom(ctx context.Context) providers.Target {
+	t, _ := ctx.Value(TargetContextKey).(providers.Target)
+	return t
+}
 
 // UserChainContextKey is exported for use in the handler.
 var UserChainContextKey = userChainKey{}
@@ -101,7 +115,11 @@ func (m *UserAuthMiddleware) HandleRequest(req *http.Request) (*http.Request, *h
 		return req, nil
 	}
 
-	chain, err := m.resolve(req.Context(), username, password)
+	chain, target, err := m.resolveTarget(req.Context(), username, password)
+	var bad *providers.TargetSyntaxError
+	if errors.As(err, &bad) {
+		return req, badRequest(bad.Error())
+	}
 	if err != nil {
 		m.logger.Warn("user auth failed", "username", username, "err", err)
 		// Credentials were supplied but didn't match a proxy_user. Fall back to
@@ -121,6 +139,9 @@ func (m *UserAuthMiddleware) HandleRequest(req *http.Request) (*http.Request, *h
 
 	// Attach chain to context and strip the Proxy-Authorization header
 	newCtx := context.WithValue(req.Context(), UserChainContextKey, chain)
+	if !target.IsZero() {
+		newCtx = context.WithValue(newCtx, TargetContextKey, target)
+	}
 	req = req.WithContext(newCtx)
 	req.Header.Del("Proxy-Authorization")
 	return req, nil
@@ -129,6 +150,33 @@ func (m *UserAuthMiddleware) HandleRequest(req *http.Request) (*http.Request, *h
 // HandleConnect is the same but for HTTPS CONNECT.
 func (m *UserAuthMiddleware) HandleConnect(req *http.Request) (*http.Request, *http.Response) {
 	return m.HandleRequest(req)
+}
+
+// resolveTarget authenticates a proxy-auth username that may carry a target
+// ("alice-country-us-session-a1"). The base user is tried first so targeted
+// requests hit the per-user cache; the full string is tried next, so users
+// named before v3 (e.g. "old-city-x") keep working. The error is a
+// *providers.TargetSyntaxError only when the target is malformed and no user
+// has that exact name.
+func (m *UserAuthMiddleware) resolveTarget(ctx context.Context, username, password string) (*PoolChain, providers.Target, error) {
+	base, t, perr := providers.ParseTargetUsername(username)
+	if base == username && perr == nil {
+		chain, err := m.resolve(ctx, username, password)
+		return chain, providers.Target{}, err
+	}
+	if perr == nil {
+		if chain, err := m.resolve(ctx, base, password); err == nil {
+			return chain, t, nil
+		}
+	}
+	chain, err := m.resolve(ctx, username, password)
+	if err == nil {
+		return chain, providers.Target{}, nil
+	}
+	if perr != nil {
+		return nil, providers.Target{}, perr
+	}
+	return nil, providers.Target{}, err
 }
 
 // resolve authenticates the user and returns a warm PoolChain.
@@ -201,7 +249,7 @@ func (m *UserAuthMiddleware) buildChain(ctx context.Context, user *models.ProxyU
 		maxRetry = 5
 	}
 
-	chain := NewPoolChain(m.db, pools, maxRetry, m.logger)
+	chain := NewPoolChain(m.db, pools, maxRetry, user.ID, m.logger)
 	chain.Refresh(ctx)
 	return chain, nil
 }
@@ -298,6 +346,20 @@ func parseProxyAuth(req *http.Request) (string, string, bool) {
 		return "", "", false
 	}
 	return parts[0], parts[1], true
+}
+
+// badRequest builds a plain-text 400, for a malformed target in the proxy
+// username (not 407, so clients don't retry with credentials).
+func badRequest(msg string) *http.Response {
+	resp := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(msg + "\n")),
+	}
+	resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	return resp
 }
 
 // unauthorized builds a 407 response (standalone, no receiver needed).

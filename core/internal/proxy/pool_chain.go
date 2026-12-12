@@ -26,6 +26,7 @@ type PoolChain struct {
 	selectors []*PoolSelector
 	logger    *logger.Logger
 	maxRetry  int // total upstream attempts across all pools
+	userID    int // proxy user the chain belongs to (sticky session ids)
 
 	// failCounts tracks consecutive failures per proxy id so a single transient
 	// error doesn't evict an otherwise-healthy proxy (AUD-11).
@@ -34,7 +35,7 @@ type PoolChain struct {
 }
 
 // NewPoolChain builds a PoolChain from an ordered list of ProxyPool objects.
-func NewPoolChain(db *database.DB, pools []models.ProxyPool, maxRetry int, log *logger.Logger) *PoolChain {
+func NewPoolChain(db *database.DB, pools []models.ProxyPool, maxRetry, userID int, log *logger.Logger) *PoolChain {
 	selectors := make([]*PoolSelector, 0, len(pools))
 	for _, p := range pools {
 		selectors = append(selectors, NewPoolSelector(db, p))
@@ -43,6 +44,7 @@ func NewPoolChain(db *database.DB, pools []models.ProxyPool, maxRetry int, log *
 		selectors:  selectors,
 		logger:     log,
 		maxRetry:   maxRetry,
+		userID:     userID,
 		failCounts: make(map[int]int),
 	}
 }
