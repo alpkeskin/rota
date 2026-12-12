@@ -89,6 +89,16 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		log.Warn("======================================================")
 	}
 
+	// An explicitly set ROTA_ADMIN_PASSWORD is the recovery path for a lost
+	// password: it wins over whatever is stored. A generated one never does.
+	if !cfg.AdminPassGenerated {
+		if changed, err := adminRepo.ResetFromEnv(context.Background(), cfg.AdminUser, cfg.AdminPass); err != nil {
+			log.Warn("failed to apply admin credentials from env", "error", err)
+		} else if changed {
+			log.Warn("admin credentials reset from ROTA_ADMIN_USER/ROTA_ADMIN_PASSWORD; unset ROTA_ADMIN_PASSWORD to keep dashboard changes")
+		}
+	}
+
 	// The JWT signing key is persisted in the database so a restart (deploy,
 	// crash, `docker restart`) does not log every dashboard session out.
 	// JWT_SECRET overrides it for operators who manage the key themselves.

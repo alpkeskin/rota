@@ -144,9 +144,14 @@ server's IP.
 - 🌐 **Web UI + API**: http://localhost (everything — `/`, `/api`, `/docs`)
 - 🔄 **Proxy**: `localhost:8000` (what your clients connect through)
 
-> First-boot credentials are seeded once. Leave `ROTA_ADMIN_PASSWORD` unset to
-> get a strong random password (shown in the logs), or set it in `.env` to pick
-> your own. Change it anytime via **Settings → Admin account**.
+> Leave `ROTA_ADMIN_PASSWORD` unset to get a strong random password on first
+> boot (shown in the logs), or set it in `.env` to pick your own. Change it
+> anytime via **Settings → Admin account**.
+
+**Forgot the admin password?** Set `ROTA_ADMIN_USER` and `ROTA_ADMIN_PASSWORD`
+in `.env` and restart the core: on boot they replace the stored credentials.
+Then remove `ROTA_ADMIN_PASSWORD` again, or a password changed in the dashboard
+reverts on the next restart.
 
 `make help` lists the shortcuts: `up`, `build`, `down`, `restart`, `logs`, `ps`,
 `password`, `dev-core`, `dev-dashboard`.
@@ -159,8 +164,8 @@ only to change something. The common knobs:
 | Variable | Default | Description |
 |---|---|---|
 | `SITE_ADDRESS` | `:80` | Web entry address. Set a domain for automatic HTTPS |
-| `ROTA_ADMIN_PASSWORD` | _(random)_ | Initial admin password; blank → generated & logged |
-| `ROTA_ADMIN_USER` | `admin` | Initial dashboard username (seeded once) |
+| `ROTA_ADMIN_PASSWORD` | _(random)_ | Admin password; blank → generated & logged on first boot. When set, applied on every boot |
+| `ROTA_ADMIN_USER` | `admin` | Dashboard username; applied on every boot together with `ROTA_ADMIN_PASSWORD` |
 | `JWT_SECRET` | _(generated, stored in DB)_ | Dashboard session signing key. Leave unset; set only to manage rotation yourself (changing it logs everyone out) |
 | `PROXY_PORT` | `8000` | Host port for the proxy your clients connect to |
 | `HTTP_PORT` / `HTTPS_PORT` | `80` / `443` | Web entry ports (Caddy) |
@@ -171,8 +176,8 @@ only to change something. The common knobs:
 
 See `.env.example` for the full list including auth brute-force protection.
 
-> **Note**: `ROTA_ADMIN_USER` / `ROTA_ADMIN_PASSWORD` are only used when the
-> database is empty (first start). Afterwards, use **Settings → Admin account**.
+> **Note**: while `ROTA_ADMIN_PASSWORD` is set, it overrides the stored admin
+> credentials on every start. Unset it to manage them from **Settings → Admin account**.
 
 > **Note**: the `./data` directory stores MaxMind `.mmdb` files (GeoIP
 > provider) and must be writable by the core container, which runs as uid
