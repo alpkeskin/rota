@@ -955,6 +955,56 @@
                 }
             }
         },
+        "/providers": {
+            "get": {
+                "description": "Providers that can back a proxy source, with the config fields the source form needs. Sponsors first.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "List proxy providers",
+                "responses": {
+                    "200": {
+                        "description": "{providers: [{id, name, description, website, promo, sponsor, fields: [{key, label, type, required, options, default, help}]}]}",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/providers/{id}/logo": {
+            "get": {
+                "description": "Embedded SVG logo of a provider. Public (no token needed).",
+                "produces": [
+                    "image/svg+xml"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "Provider logo",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "SVG image"
+                    },
+                    "404": {
+                        "description": "Unknown provider"
+                    }
+                }
+            }
+        },
         "/sources/enrich-geo": {
             "post": {
                 "description": "Queue geo enrichment for all proxies without geo data. Returns the number of addresses placed in the queue; lookups run in the background.",

@@ -60,6 +60,7 @@ type Server struct {
 	metricsHandler       *handlers.MetricsHandler
 	documentationHandler *handlers.DocumentationHandler
 	sourceHandler        *handlers.SourceHandler
+	providerHandler      *handlers.ProviderHandler
 	poolHandler          *handlers.PoolHandler
 	userHandler          *handlers.UserHandler
 }
@@ -191,6 +192,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		metricsHandler:       metricsHandler,
 		documentationHandler: documentationHandler,
 		sourceHandler:        sourceHandler,
+		providerHandler:      handlers.NewProviderHandler(log),
 		poolHandler:          poolHandler,
 		userHandler:          userHandler,
 	}
@@ -279,6 +281,8 @@ func (s *Server) setupMiddleware() {
 func (s *Server) setupRoutes() {
 	// ── Fully public routes ────────────────────────────────────────────────
 	s.router.Get("/health", s.healthHandler.Health)
+	// Provider logos are public so the dashboard can use plain <img> tags.
+	s.router.Get("/api/v1/providers/{id}/logo", s.providerHandler.Logo)
 
 	// API Documentation (public — read-only reference)
 	s.router.Get("/docs", s.documentationHandler.ServeDocumentation)
@@ -337,6 +341,7 @@ func (s *Server) setupRoutes() {
 		r.Post("/settings/geoip/update-db", s.settingsHandler.UpdateGeoIPDB)
 
 		// Proxy Sources
+		r.Get("/providers", s.providerHandler.List)
 		r.Get("/sources", s.sourceHandler.List)
 		r.Post("/sources", s.sourceHandler.Create)
 		r.Put("/sources/{id}", s.sourceHandler.Update)
