@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/internal/services"
 	"github.com/alpkeskin/rota/core/pkg/logger"
@@ -87,6 +89,11 @@ func (h *PoolHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"name is required"}`, http.StatusBadRequest)
 		return
 	}
+	var err error
+	if req.DefaultTarget, err = normalizePoolTarget(req.DefaultTarget); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	if req.RotationMethod == "" {
 		req.RotationMethod = "roundrobin"
 	}
@@ -162,6 +169,10 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var req models.UpdatePoolRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+		return
+	}
+	if req.DefaultTarget, err = normalizePoolTarget(req.DefaultTarget); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	pool, err := h.poolRepo.Update(r.Context(), id, req)
@@ -611,4 +622,27 @@ func (h *PoolHandler) GetTagList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"tags": tags})
+}
+
+// normalizePoolTarget lower-cases and checks a pool's default target; an
+// empty target is stored as none.
+func normalizePoolTarget(t *models.PoolTarget) (*models.PoolTarget, error) {
+	if t == nil {
+		return nil, nil
+	}
+	n := models.PoolTarget{Country: strings.ToLower(t.Country), City: strings.ToLower(t.City), StickyMinutes: t.StickyMinutes}
+	switch {
+	case n.Country != "" && !providers.ValidCountry(n.Country):
+		return nil, fmt.Errorf("default_target.country must be a two-letter country code")
+	case n.City != "" && n.Country == "":
+		return nil, fmt.Errorf("default_target.city needs a country")
+	case n.City != "" && !providers.ValidCity(n.City):
+		return nil, fmt.Errorf("default_target.city may only use a-z, 0-9 and _")
+	case n.StickyMinutes < 0 || n.StickyMinutes > 1440:
+		return nil, fmt.Errorf("default_target.sticky_minutes must be 0 to 1440")
+	}
+	if n == (models.PoolTarget{}) {
+		return nil, nil
+	}
+	return &n, nil
 }

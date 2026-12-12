@@ -32,7 +32,7 @@ const poolColumns = `
 	pp.rotation_method, pp.stick_count,
 	pp.health_check_url, pp.health_check_cron, pp.health_check_enabled,
 	pp.auto_sync, COALESCE(pp.sync_mode,'auto') AS sync_mode, pp.enabled,
-	pp.created_at, pp.updated_at
+	pp.created_at, pp.updated_at, pp.default_target
 `
 
 // scanPool scans the pool columns (without aggregates)
@@ -45,7 +45,7 @@ func scanPool(row interface {
 		&pool.RotationMethod, &pool.StickCount,
 		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 	)
 }
 
@@ -78,7 +78,7 @@ func (r *PoolRepository) List(ctx context.Context) ([]models.ProxyPool, error) {
 			&pool.RotationMethod, &pool.StickCount,
 			&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 			&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-			&pool.CreatedAt, &pool.UpdatedAt,
+			&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 			&pool.TotalProxies, &pool.ActiveProxies, &pool.FailedProxies,
 		)
 		if err != nil {
@@ -113,7 +113,7 @@ func (r *PoolRepository) GetByID(ctx context.Context, id int) (*models.ProxyPool
 		&pool.RotationMethod, &pool.StickCount,
 		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 		&pool.TotalProxies, &pool.ActiveProxies, &pool.FailedProxies,
 	)
 	if err == pgx.ErrNoRows {
@@ -131,11 +131,11 @@ func (r *PoolRepository) Create(ctx context.Context, req models.CreatePoolReques
 		INSERT INTO proxy_pools
 			(name, description, country_code, region_name, city_name,
 			 rotation_method, stick_count, health_check_url, health_check_cron,
-			 health_check_enabled, auto_sync, sync_mode, enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+			 health_check_enabled, auto_sync, sync_mode, enabled, default_target)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING id, name, description, country_code, region_name, city_name,
 		          rotation_method, stick_count, health_check_url, health_check_cron,
-		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at
+		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at, default_target
 	`
 	hcURL := req.HealthCheckURL
 	if hcURL == "" {
@@ -155,18 +155,13 @@ func (r *PoolRepository) Create(ctx context.Context, req models.CreatePoolReques
 	}
 
 	var pool models.ProxyPool
-	err := r.db.Pool.QueryRow(ctx, query,
+	row := r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.Description, req.CountryCode, req.RegionName, req.CityName,
 		req.RotationMethod, sc, hcURL, hcCron,
-		req.HealthCheckEnabled, req.AutoSync, syncMode, req.Enabled,
-	).Scan(
-		&pool.ID, &pool.Name, &pool.Description,
-		&pool.CountryCode, &pool.RegionName, &pool.CityName,
-		&pool.RotationMethod, &pool.StickCount,
-		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
-		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		req.HealthCheckEnabled, req.AutoSync, syncMode, req.Enabled, req.DefaultTarget,
 	)
+	var err error
+	err = scanPool(row, &pool)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create pool: %w", err)
 	}
@@ -190,25 +185,21 @@ func (r *PoolRepository) Update(ctx context.Context, id int, req models.UpdatePo
 			auto_sync           = COALESCE($11, auto_sync),
 			sync_mode           = CASE WHEN $12 <> '' THEN $12 ELSE sync_mode END,
 			enabled             = COALESCE($13, enabled),
+			default_target      = $15,
 			updated_at          = NOW()
 		WHERE id = $14
 		RETURNING id, name, description, country_code, region_name, city_name,
 		          rotation_method, stick_count, health_check_url, health_check_cron,
-		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at
+		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at, default_target
 	`
 	var pool models.ProxyPool
-	err := r.db.Pool.QueryRow(ctx, query,
+	row := r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.Description, req.CountryCode, req.RegionName, req.CityName,
 		req.RotationMethod, req.StickCount, req.HealthCheckURL, req.HealthCheckCron,
-		req.HealthCheckEnabled, req.AutoSync, req.SyncMode, req.Enabled, id,
-	).Scan(
-		&pool.ID, &pool.Name, &pool.Description,
-		&pool.CountryCode, &pool.RegionName, &pool.CityName,
-		&pool.RotationMethod, &pool.StickCount,
-		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
-		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		req.HealthCheckEnabled, req.AutoSync, req.SyncMode, req.Enabled, id, req.DefaultTarget,
 	)
+	var err error
+	err = scanPool(row, &pool)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
@@ -1121,7 +1112,7 @@ func (r *PoolRepository) GetByName(ctx context.Context, name string) (*models.Pr
 		&pool.RotationMethod, &pool.StickCount,
 		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 		&pool.TotalProxies, &pool.ActiveProxies, &pool.FailedProxies,
 	)
 	if err == pgx.ErrNoRows {

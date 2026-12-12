@@ -586,6 +586,12 @@ var migrations = []Migration{
 			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS provider;
 		`,
 	},
+	{
+		Version:     28,
+		Description: "Pool default residential target (country, city, sticky minutes)",
+		Up:          `ALTER TABLE proxy_pools ADD COLUMN IF NOT EXISTS default_target JSONB;`,
+		Down:        `ALTER TABLE proxy_pools DROP COLUMN IF EXISTS default_target;`,
+	},
 }
 
 // Migrate runs all pending migrations
