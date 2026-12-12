@@ -28,7 +28,7 @@
 
 ## 🎯 Overview
 
-**Rota** is a self-hosted proxy rotation platform: a Go proxy server that rotates thousands of upstream proxies with health checks, pools and per-user routing, plus a real-time dashboard on PostgreSQL (TimescaleDB optional). One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
+**Rota** is a self-hosted proxy rotation platform: a Go proxy server that rotates thousands of upstream proxies with health checks, pools and per-user routing, proxies imported from provider accounts or plain lists, plus a real-time dashboard on PostgreSQL (TimescaleDB optional). One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
 
 ## 💎 Sponsors
 
@@ -66,6 +66,7 @@
 <td width="50%" valign="top">
 
 **📥 Sources & GeoIP**
+- Provider integrations: import from your [Byteful](#integrations) account with an API key
 - Remote `ip:port` lists fetched on a per-source schedule
 - Per-source protocol and stale-proxy cleanup
 - Country / region / city / ISP via ip-api.com or a local MaxMind DB
@@ -98,7 +99,9 @@
 
 **🔐 Security**
 - JWT-protected API; signing key persisted so sessions survive restarts
-- Bcrypt admin credentials, changeable from the dashboard
+- Bcrypt admin credentials; a password change signs out every other session
+- Locked out? Reset the admin login from `ROTA_ADMIN_PASSWORD` on boot
+- Proxy users can only export the pools assigned to them
 - Login brute-force protection (per-IP + global), spoof-safe behind a proxy
 - WebSocket origin validation
 
@@ -166,13 +169,13 @@ only to change something. The common knobs:
 | `SITE_ADDRESS` | `:80` | Web entry address. Set a domain for automatic HTTPS |
 | `ROTA_ADMIN_PASSWORD` | _(random)_ | Admin password; blank → generated & logged on first boot. When set, applied on every boot |
 | `ROTA_ADMIN_USER` | `admin` | Dashboard username; applied on every boot together with `ROTA_ADMIN_PASSWORD` |
-| `JWT_SECRET` | _(generated, stored in DB)_ | Dashboard session signing key. Leave unset; set only to manage rotation yourself (changing it logs everyone out) |
+| `JWT_SECRET` | _(generated, stored in DB)_ | Dashboard session signing key. Leave unset; set only to manage rotation yourself (changing it logs everyone out). Without it, an admin password change rotates the stored key |
 | `PROXY_PORT` | `8000` | Host port for the proxy your clients connect to |
 | `HTTP_PORT` / `HTTPS_PORT` | `80` / `443` | Web entry ports (Caddy) |
 | `DB_PASSWORD` | `rota_password` | Database password |
 | `CORS_ALLOWED_ORIGINS` | `*` | API CORS allowlist (irrelevant behind the proxy) |
 | `TRUST_PROXY_HEADERS` | `true` | Trust `X-Forwarded-For`/`X-Real-IP` for the login rate limiter. Keep `true` behind the bundled Caddy; set `false` if the API is exposed directly |
-| `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, `error` |
+| `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, `error`. The Logs page stores proxy lines at this level and above, so successful requests show only at `debug` |
 
 See `.env.example` for the full list including auth brute-force protection.
 
@@ -329,7 +332,7 @@ same-origin behind it. Only the proxy port is exposed separately.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="static/architecture-dark.png">
-  <img src="static/architecture.png" alt="Architecture: admin browser → Caddy → dashboard and Go core; core ↔ TimescaleDB; clients → core :8000 → upstream proxies">
+  <img src="static/architecture.png" alt="Architecture: admin browser → Caddy → dashboard and Go core; core ↔ PostgreSQL (TimescaleDB optional); clients → core :8000 → upstream proxies; core imports proxies from providers and lists">
 </picture>
 
 <sub>Diagram sources live in <code>docs/diagrams/</code> (self-contained HTML/SVG, generated with <a href="https://github.com/cathrynlavery/diagram-design">diagram-design</a>).</sub>
@@ -382,6 +385,11 @@ Rota can import proxies straight from a provider's account, with no list URL
 needed. In **Sources**, click **Add source** and pick the provider as **Type**:
 the form shows that provider's fields. API keys are write-only. The API returns
 them masked, and leaving them empty on edit keeps the stored ones.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="static/integrations-dark.png">
+  <img src="static/integrations.png" alt="Add source dialog with Byteful selected: sponsor note, API key fields, proxy types and protocol" width="720">
+</picture>
 
 | Provider | Proxy types | Notes |
 |---|---|---|
@@ -512,7 +520,7 @@ If the main pool has no live IPs the request automatically cascades to the next 
 
 #### Exporting a user's working proxies
 
-Turn on **Export API** for the user, then fetch the alive proxies of their main pool (or any pool) with the user's own credentials — handy for tools that want a raw list instead of routing through Rota:
+Turn on **Export API** for the user, then fetch the alive proxies of their main pool (or one of their fallback pools) with the user's own credentials — handy for tools that want a raw list instead of routing through Rota:
 
 ```bash
 # One proxy per line; default = the user's main pool, raw address[:user:pass]
@@ -522,7 +530,7 @@ curl "http://localhost/api/v1/proxy-users/export-working-proxies?username=myuser
 curl "http://localhost/api/v1/proxy-users/export-working-proxies?username=myuser&password=mypassword&pool=US%20Residential&count=50&format=url"
 ```
 
-The dashboard builds this link for you from the row menu (**Users → ⌄ → Export link**). The password travels in the query string, so keep such links private.
+Asking for a pool that is not assigned to the user returns `403`. The dashboard builds this link for you from the row menu (**Users → ⌄ → Export link**). The password travels in the query string, so keep such links private.
 
 ---
 
