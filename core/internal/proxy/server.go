@@ -258,6 +258,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return s.server.Shutdown(ctx)
 }
 
+// InvalidateUser drops a proxy user's cached credentials and pool chain.
+func (s *Server) InvalidateUser(username string) {
+	s.userAuthMw.InvalidateUser(username)
+}
+
 // ReloadSettings reloads settings from database and updates components
 func (s *Server) ReloadSettings(ctx context.Context) error {
 	settings, err := s.settingsRepo.GetAll(ctx)

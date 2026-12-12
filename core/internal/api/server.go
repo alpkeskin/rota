@@ -28,6 +28,7 @@ import (
 // ProxyServer interface for reloading proxy pool
 type ProxyServer interface {
 	ReloadSettings(ctx context.Context) error
+	InvalidateUser(username string)
 }
 
 // Server represents the API server
@@ -160,7 +161,12 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	documentationHandler := handlers.NewDocumentationHandler()
 	sourceHandler := handlers.NewSourceHandler(sourceRepo, sourceSvc, log)
 	poolHandler := handlers.NewPoolHandler(poolRepo, poolSvc, log)
-	userHandler := handlers.NewUserHandler(userRepo, poolRepo, log)
+	var s *Server
+	userHandler := handlers.NewUserHandler(userRepo, poolRepo, log, func(username string) {
+		if s.proxyServer != nil {
+			s.proxyServer.InvalidateUser(username)
+		}
+	})
 
 	// Auth rate limiter (per-IP block + global lockout)
 	authRL := newAuthRateLimiter(
@@ -173,7 +179,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		log,
 	)
 
-	s := &Server{
+	s = &Server{
 		router:               chi.NewRouter(),
 		logger:               log,
 		db:                   db,
