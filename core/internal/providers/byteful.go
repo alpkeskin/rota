@@ -32,7 +32,7 @@ type byteful struct {
 type bytefulConfig struct {
 	PublicKey  string `json:"public_key"`
 	PrivateKey string `json:"private_key"`
-	// ProxyTypes: any of isp, datacenter, residential.
+	// ProxyTypes: any of isp, datacenter, residential, mobile.
 	ProxyTypes []string `json:"proxy_types"`
 	// Protocol: http (default) or socks5. ISP/datacenter proxies listen on a
 	// different port per protocol, so it is sent to the API, and lines come
@@ -62,13 +62,14 @@ func (b *byteful) Info() Info {
 				{Value: "isp", Label: "ISP"},
 				{Value: "datacenter", Label: "Datacenter"},
 				{Value: "residential", Label: "Residential"},
+				{Value: "mobile", Label: "Mobile"},
 			}},
 			{Key: "protocol", Label: "Protocol", Type: FieldSelect, Default: "http", Options: []Option{
 				{Value: "http", Label: "HTTP"},
 				{Value: "socks5", Label: "SOCKS5"},
 			}},
-			{Key: "country", Label: "Residential country", Type: FieldCountry,
-				Help: "Two-letter code, e.g. gb. Leave empty for any country. The gateway is a hostname, so GeoIP gives it no country: add it to pools by hand or by tag. One residential source per protocol."},
+			{Key: "country", Label: "Residential and mobile country", Type: FieldCountry,
+				Help: "Two-letter code, e.g. gb. Leave empty for any country. The gateways are hostnames, so GeoIP gives them no country: add them to pools by hand or by tag. Clients can also pick a country per request. One residential and one mobile source per protocol."},
 		},
 	}
 }
@@ -85,7 +86,7 @@ func (b *byteful) parse(raw json.RawMessage) (bytefulConfig, error) {
 		return c, errors.New("byteful: choose at least one proxy type")
 	}
 	for _, t := range c.ProxyTypes {
-		if t != "isp" && t != "datacenter" && t != "residential" {
+		if t != "isp" && t != "datacenter" && t != "residential" && t != "mobile" {
 			return c, fmt.Errorf("byteful: unknown proxy type %q", t)
 		}
 	}
@@ -101,8 +102,8 @@ func (b *byteful) parse(raw json.RawMessage) (bytefulConfig, error) {
 	return c, nil
 }
 
-// ExclusiveKeys: the residential gateway is one host:port shared by every
-// account, so it can belong to one source per protocol.
+// ExclusiveKeys: the residential and mobile gateways are each one host:port
+// shared by every account, so each belongs to one source per protocol.
 func (b *byteful) ExclusiveKeys(raw json.RawMessage) []string {
 	c, err := b.parse(raw)
 	if err != nil {
@@ -111,6 +112,9 @@ func (b *byteful) ExclusiveKeys(raw json.RawMessage) []string {
 	var keys []string
 	if slices.Contains(c.ProxyTypes, "residential") {
 		keys = append(keys, "residential.byteful.com:8765|"+c.Protocol)
+	}
+	if slices.Contains(c.ProxyTypes, "mobile") {
+		keys = append(keys, "mobile.byteful.com:15678|"+c.Protocol)
 	}
 	return keys
 }
@@ -130,7 +134,8 @@ func (b *byteful) Fetch(ctx context.Context, raw json.RawMessage) ([]string, err
 	}
 	var lines []string
 	for _, t := range c.ProxyTypes {
-		if t == "residential" {
+		if t == "residential" || t == "mobile" {
+			// One rotating gateway line; targeting is applied per request.
 			q := url.Values{
 				"list_count":        {"1"},
 				"list_session_type": {"rotating"},
@@ -139,9 +144,9 @@ func (b *byteful) Fetch(ctx context.Context, raw json.RawMessage) ([]string, err
 			if c.Country != "" {
 				q.Set("country_id", c.Country)
 			}
-			got, err := b.get(ctx, c, "residential/list", q)
+			got, err := b.get(ctx, c, t+"/list", q)
 			if err != nil {
-				return nil, fmt.Errorf("byteful residential: %w", err)
+				return nil, fmt.Errorf("byteful %s: %w", t, err)
 			}
 			lines = append(lines, got...)
 			continue

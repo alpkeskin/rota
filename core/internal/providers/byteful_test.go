@@ -104,7 +104,7 @@ func TestBytefulValidate(t *testing.T) {
 		`{"public_key":"a","private_key":"b","proxy_types":["isp"]}`:                    true,
 		`{"public_key":"a","private_key":"b","proxy_types":[]}`:                         false,
 		`{"public_key":"a","proxy_types":["isp"]}`:                                      false,
-		`{"public_key":"a","private_key":"b","proxy_types":["mobile"]}`:                 false,
+		`{"public_key":"a","private_key":"b","proxy_types":["mobile"]}`:                 true,
 		`{"public_key":"a","private_key":"b","proxy_types":["isp"],"country":"gbr"}`:    false,
 		`{"public_key":"a","private_key":"b","proxy_types":["isp"],"protocol":"https"}`: false,
 	} {
