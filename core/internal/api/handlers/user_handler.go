@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 	"github.com/go-chi/chi/v5"
@@ -67,6 +68,10 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Username == "" || req.Password == "" {
 		http.Error(w, `{"error":"username and password are required"}`, http.StatusBadRequest)
+		return
+	}
+	if key := providers.TargetSegmentKey(req.Username); key != "" {
+		http.Error(w, `{"error":"username may not contain -`+key+`-: it is reserved for residential targeting"}`, http.StatusBadRequest)
 		return
 	}
 	if req.MaxRetries <= 0 {
@@ -234,5 +239,6 @@ func (h *UserHandler) ExportWorkingProxies(w http.ResponseWriter, r *http.Reques
 		fmt.Fprintln(w, line)
 	}
 }
+
 
 

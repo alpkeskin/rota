@@ -99,3 +99,36 @@ func TestUserChangesForgetCachedAuth(t *testing.T) {
 		t.Fatalf("forgotten = %v, want [bob bob]", forgotten)
 	}
 }
+
+// TestProxyUserNameRejectsTargetSegments: "-country-" and the other target
+// keys make a name ambiguous with targeting syntax, so new users can't use
+// them. Users created before v3 keep working and stay editable.
+func TestProxyUserNameRejectsTargetSegments(t *testing.T) {
+	ctx := context.Background()
+	db := database.NewFromPool(dbtest.Pool(t), logger.New("error"))
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	users := repository.NewUserRepository(db)
+	h := NewUserHandler(users, repository.NewPoolRepository(db), logger.New("error"), nil)
+
+	rec := httptest.NewRecorder()
+	body := `{"username":"alice-country-x","password":"secret-1","enabled":true}`
+	h.Create(rec, httptest.NewRequest("POST", "/api/v1/proxy-users", strings.NewReader(body)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "country") {
+		t.Fatalf("create: got %d %s, want 400 naming country", rec.Code, rec.Body)
+	}
+
+	old, err := users.Create(ctx, models.CreateProxyUserRequest{Username: "old-city-x", Password: "secret-1", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest("PUT", "/api/v1/proxy-users/x", strings.NewReader(`{"max_retries":4}`))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", fmt.Sprint(old.ID))
+	h.Update(rec, req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update legacy user: got %d %s, want 200", rec.Code, rec.Body)
+	}
+}
