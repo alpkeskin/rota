@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/alpkeskin/rota/core/internal/config"
 	"github.com/alpkeskin/rota/core/internal/database"
+	"github.com/alpkeskin/rota/core/internal/database/dbtest"
 	"github.com/alpkeskin/rota/core/internal/models"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
@@ -26,21 +26,10 @@ import (
 func openGeoTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
-	dsn := os.Getenv("ROTA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("ROTA_TEST_DSN not set")
-	}
-
+	// Own schema (dbtest): other packages leave rows in public.proxies that
+	// would break the unique key source imports upsert against.
+	pool := dbtest.Pool(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect to test DB: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Fatalf("ping test DB: %v", err)
-	}
-	t.Cleanup(pool.Close)
 
 	const createProxies = `
 		CREATE TABLE IF NOT EXISTS proxies (
@@ -120,6 +109,12 @@ func openGeoTestDB(t *testing.T) *pgxpool.Pool {
 	}
 	if _, err := pool.Exec(ctx, createPools); err != nil {
 		t.Fatalf("create pools tables: %v", err)
+	}
+	// Source imports upsert ON CONFLICT (address, protocol), which needs the
+	// unique key the real migrations create.
+	if _, err := pool.Exec(ctx,
+		`CREATE UNIQUE INDEX IF NOT EXISTS proxies_address_protocol_geo_test ON proxies (address, protocol)`); err != nil {
+		t.Fatalf("create proxies unique index: %v", err)
 	}
 	// Clean only this suite's own rows (fixed addresses plus the 9.x.x.x:8080
 	// range the batch tests import) so each run starts from a clean slate;

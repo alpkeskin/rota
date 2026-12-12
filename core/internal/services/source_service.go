@@ -473,6 +473,7 @@ func (s *SourceService) fetchDueSources(ctx context.Context) {
 		s.logger.Error("failed to get due sources", "error", err)
 		return
 	}
+	fetched := false
 	for _, src := range sources {
 		srcCopy := src
 		imported, total, fetchErr := s.fetchAndImport(ctx, &srcCopy)
@@ -482,14 +483,18 @@ func (s *SourceService) fetchDueSources(ctx context.Context) {
 		if fetchErr != nil {
 			s.logger.Error("failed to fetch source", "source_id", src.ID, "url", src.URL, "error", fetchErr)
 		} else {
+			fetched = true
 			s.logger.Info("fetched source",
 				"source_id", src.ID, "name", src.Name,
 				"imported", imported, "total", total)
 		}
 	}
 
-	// After all sources are fetched, re-sync all auto_sync pools
-	go s.syncAllPools(ctx)
+	// Re-sync auto pools only when something was imported: this runs every
+	// minute, and a no-op tick must not rewrite every pool's membership.
+	if fetched {
+		go s.syncAllPools(ctx)
+	}
 }
 
 // syncAllPools re-syncs all auto_sync pools — called after a fetch batch completes
@@ -544,7 +549,7 @@ func (s *SourceService) fetchAndImport(ctx context.Context, src *models.ProxySou
 		addresses = append(addresses, p.address)
 	}
 
-	created, _ := s.bulkUpsert(ctx, requests)
+	created, failed, upsertErr := s.proxyRepo.UpsertMany(ctx, requests)
 
 	// Stamp every address present in this fetch as "last seen now" so the
 	// soft-cleanup cron knows they're still live.
@@ -576,6 +581,9 @@ func (s *SourceService) fetchAndImport(ctx context.Context, src *models.ProxySou
 		}
 	}
 
+	if failed > 0 {
+		return created, total, fmt.Errorf("%d of %d proxies failed to save: %w", failed, total, upsertErr)
+	}
 	return created, total, nil
 }
 
@@ -643,64 +651,48 @@ func (s *SourceService) addressesNeedingGeo(ctx context.Context, addresses []str
 	return out
 }
 
-// bulkUpsert upserts proxies. Returns (created, failed).
-// Uses Upsert so that username/password from the list update existing entries.
-func (s *SourceService) bulkUpsert(ctx context.Context, proxies []models.CreateProxyRequest) (int, int) {
-	created := 0
-	failed := 0
-	for _, req := range proxies {
-		_, status, err := s.proxyRepo.Upsert(ctx, req)
-		if err != nil {
-			failed++
-		} else if status == "created" {
-			created++
-		}
-		// "updated" counts neither as created nor failed — it's an update
-	}
-	return created, failed
-}
-
-// updateGeo writes geo data for the given addresses to the DB.
-// Returns the number of rows written.
+// updateGeo writes geo data for the given addresses in one statement.
+// Returns the number of addresses written.
 func (s *SourceService) updateGeo(ctx context.Context, geos map[string]models.GeoInfo) int {
 	if len(geos) == 0 {
 		return 0
 	}
-
-	updated := 0
-	for addr, geo := range geos {
-		if _, err := s.proxyRepo.GetDB().Pool.Exec(ctx, `
-			UPDATE proxies SET
-				country_code   = $1,
-				country_name   = $2,
-				region_name    = $3,
-				city_name      = $4,
-				latitude       = $5,
-				longitude      = $6,
-				isp            = $7,
-				geo_updated_at = NOW()
-			WHERE address = $8
-		`, geo.CountryCode, geo.CountryName, geo.RegionName, geo.CityName,
-			geo.Latitude, geo.Longitude, geo.ISP, addr,
-		); err != nil {
-			s.logger.Warn("failed to update geo for proxy", "address", addr, "error", err)
-		} else {
-			updated++
-		}
+	n := len(geos)
+	addrs, ccs, cns, rns, cities, isps := make([]string, 0, n), make([]string, 0, n), make([]string, 0, n), make([]string, 0, n), make([]string, 0, n), make([]string, 0, n)
+	lats, lons := make([]float64, 0, n), make([]float64, 0, n)
+	for addr, g := range geos {
+		addrs, ccs, cns, rns, cities, isps = append(addrs, addr), append(ccs, g.CountryCode), append(cns, g.CountryName), append(rns, g.RegionName), append(cities, g.CityName), append(isps, g.ISP)
+		lats, lons = append(lats, g.Latitude), append(lons, g.Longitude)
 	}
-	return updated
+	if _, err := s.proxyRepo.GetDB().Pool.Exec(ctx, `
+		UPDATE proxies SET
+			country_code   = g.cc,
+			country_name   = g.cn,
+			region_name    = g.rn,
+			city_name      = g.city,
+			latitude       = g.lat,
+			longitude      = g.lon,
+			isp            = g.isp,
+			geo_updated_at = NOW()
+		FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::float8[], $7::float8[], $8::text[])
+			AS g(addr, cc, cn, rn, city, lat, lon, isp)
+		WHERE proxies.address = g.addr`,
+		addrs, ccs, cns, rns, cities, lats, lons, isps,
+	); err != nil {
+		s.logger.Warn("failed to update geo for proxies", "addresses", n, "error", err)
+		return 0
+	}
+	return n
 }
 
 // markGeoSkipped stamps addresses that can never be enriched (unparseable or
 // reserved IPs) with geo_updated_at so they leave the DB backlog.
 func (s *SourceService) markGeoSkipped(ctx context.Context, addresses []string) {
-	for _, addr := range addresses {
-		if _, err := s.proxyRepo.GetDB().Pool.Exec(ctx,
-			`UPDATE proxies SET geo_updated_at = NOW()
-			 WHERE address = $1 AND geo_updated_at IS NULL`, addr,
-		); err != nil {
-			s.logger.Warn("failed to mark geo-skipped proxy", "address", addr, "error", err)
-		}
+	if _, err := s.proxyRepo.GetDB().Pool.Exec(ctx,
+		`UPDATE proxies SET geo_updated_at = NOW()
+		 WHERE address = ANY($1) AND geo_updated_at IS NULL`, addresses,
+	); err != nil {
+		s.logger.Warn("failed to mark geo-skipped proxies", "addresses", len(addresses), "error", err)
 	}
 }
 
