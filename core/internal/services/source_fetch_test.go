@@ -64,6 +64,21 @@ func TestFetchDueSourcesSyncsPoolsOnlyAfterAFetch(t *testing.T) {
 	if n := syncs.Load(); n != 1 {
 		t.Fatalf("synced %d times after a fetch, want 1", n)
 	}
+
+	// One rejected line makes the fetch an error, but the good lines were
+	// imported: their pools still need the sync.
+	if _, err := sourceRepo.Create(ctx, models.CreateProxySourceRequest{
+		Name: "partly bad", URL: serveList(t, "203.0.113.22:8080\n"+strings.Repeat("a", 300)+":8080\n"),
+		Protocol: "http", Enabled: true, IntervalMinutes: 60,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.fetchDueSources(ctx)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("partly rejected fetch imported rows but did not sync pools")
+	}
 }
 
 // TestFetchAndImportReportsRejectedRows: rows the DB refuses must surface as

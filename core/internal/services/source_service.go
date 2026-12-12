@@ -477,20 +477,21 @@ func (s *SourceService) fetchDueSources(ctx context.Context) {
 	for _, src := range sources {
 		srcCopy := src
 		imported, total, fetchErr := s.fetchAndImport(ctx, &srcCopy)
+		// New rows need their pools even when some lines were rejected.
+		fetched = fetched || imported > 0
 		if updateErr := s.sourceRepo.UpdateFetchResult(ctx, src.ID, imported, total, fetchErr); updateErr != nil {
 			s.logger.Error("failed to update source fetch result", "source_id", src.ID, "error", updateErr)
 		}
 		if fetchErr != nil {
 			s.logger.Error("failed to fetch source", "source_id", src.ID, "url", src.URL, "error", fetchErr)
 		} else {
-			fetched = true
 			s.logger.Info("fetched source",
 				"source_id", src.ID, "name", src.Name,
 				"imported", imported, "total", total)
 		}
 	}
 
-	// Re-sync auto pools only when something was imported: this runs every
+	// Re-sync auto pools only when new proxies arrived: this runs every
 	// minute, and a no-op tick must not rewrite every pool's membership.
 	if fetched {
 		go s.syncAllPools(ctx)

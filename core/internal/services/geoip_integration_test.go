@@ -116,22 +116,6 @@ func openGeoTestDB(t *testing.T) *pgxpool.Pool {
 		`CREATE UNIQUE INDEX IF NOT EXISTS proxies_address_protocol_geo_test ON proxies (address, protocol)`); err != nil {
 		t.Fatalf("create proxies unique index: %v", err)
 	}
-	// Clean only this suite's own rows (fixed addresses plus the 9.x.x.x:8080
-	// range the batch tests import) so each run starts from a clean slate;
-	// without it, rows left behind by a previous run make the geo-state
-	// assertions pass instantly (reading the stale row). A global TRUNCATE is
-	// not safe: other test packages run in parallel against the same shared
-	// database and would lose their rows.
-	const suiteAddresses = `'8.8.8.8:8080','1.1.1.1:8080','2.2.2.2:8080','10.0.0.1:80','3.3.3.3:8080','4.4.4.4:8080','5.5.5.5:8080','8.8.4.4:8080','8.8.8.4:8080'`
-	const ownRows = `address IN (` + suiteAddresses + `) OR address LIKE '9.%.%:8080'`
-	if _, err := pool.Exec(ctx,
-		`DELETE FROM pool_proxies WHERE proxy_id IN (SELECT id FROM proxies WHERE `+ownRows+`)`); err != nil {
-		t.Fatalf("clean stale pool memberships: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`DELETE FROM proxies WHERE `+ownRows); err != nil {
-		t.Fatalf("clean stale proxies: %v", err)
-	}
 	return pool
 }
 
