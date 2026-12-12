@@ -14,7 +14,18 @@ import (
 type DB struct {
 	Pool   *pgxpool.Pool
 	logger *logger.Logger
+	// hasTimescale is set by DetectTimescale (run at the start of Migrate).
+	hasTimescale bool
 }
+
+// NewFromPool wraps an existing pool (tests, tools).
+func NewFromPool(pool *pgxpool.Pool, log *logger.Logger) *DB {
+	return &DB{Pool: pool, logger: log}
+}
+
+// HasTimescale reports whether the timescaledb extension is available. Valid
+// after Migrate.
+func (db *DB) HasTimescale() bool { return db.hasTimescale }
 
 // Config holds database pool configuration
 type Config struct {

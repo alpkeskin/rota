@@ -14,6 +14,9 @@ type Migration struct {
 	Version     int
 	Description string
 	Up          string
+	// TimescaleUp runs after Up, in the same transaction, only when the
+	// timescaledb extension is available. Plain PostgreSQL skips it.
+	TimescaleUp string
 	Down        string
 }
 
@@ -36,7 +39,8 @@ var migrations = []Migration{
 	{
 		Version:     2,
 		Description: "Enable TimescaleDB extension",
-		Up: `
+		Up:          `SELECT 1;`,
+		TimescaleUp: `
 			CREATE EXTENSION IF NOT EXISTS timescaledb;
 		`,
 		Down: `
@@ -112,12 +116,13 @@ var migrations = []Migration{
 				metadata JSONB
 			);
 
-			-- Create hypertable
-			SELECT create_hypertable('logs', 'timestamp', if_not_exists => TRUE);
-
 			-- Create indexes
 			CREATE INDEX idx_logs_level ON logs(level, timestamp DESC);
 			CREATE INDEX idx_logs_timestamp ON logs(timestamp DESC);
+		`,
+		TimescaleUp: `
+			-- Hypertable (the table is empty here, so existing indexes are fine)
+			SELECT create_hypertable('logs', 'timestamp', if_not_exists => TRUE);
 
 			-- Add retention policy (keep logs for 30 days)
 			SELECT add_retention_policy('logs', INTERVAL '30 days', if_not_exists => TRUE);
@@ -150,13 +155,14 @@ var migrations = []Migration{
 				error TEXT
 			);
 
-			-- Create hypertable
-			SELECT create_hypertable('proxy_requests', 'timestamp', if_not_exists => TRUE);
-
 			-- Create indexes
 			CREATE INDEX idx_proxy_requests_proxy_id ON proxy_requests(proxy_id, timestamp DESC);
 			CREATE INDEX idx_proxy_requests_success ON proxy_requests(success, timestamp DESC);
 			CREATE INDEX idx_proxy_requests_timestamp ON proxy_requests(timestamp DESC);
+		`,
+		TimescaleUp: `
+			-- Hypertable (the table is empty here, so existing indexes are fine)
+			SELECT create_hypertable('proxy_requests', 'timestamp', if_not_exists => TRUE);
 
 			-- Add retention policy (keep request logs for 90 days)
 			SELECT add_retention_policy('proxy_requests', INTERVAL '90 days', if_not_exists => TRUE);
@@ -586,6 +592,10 @@ var migrations = []Migration{
 func (db *DB) Migrate(ctx context.Context) error {
 	db.logger.Info("starting database migrations")
 
+	if err := db.DetectTimescale(ctx); err != nil {
+		return err
+	}
+
 	// Sort migrations by version
 	sort.Slice(migrations, func(i, j int) bool {
 		return migrations[i].Version < migrations[j].Version
@@ -632,6 +642,19 @@ func (db *DB) Migrate(ctx context.Context) error {
 	return nil
 }
 
+// DetectTimescale records whether the timescaledb extension can be used.
+func (db *DB) DetectTimescale(ctx context.Context) error {
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb')`,
+	).Scan(&db.hasTimescale); err != nil {
+		return fmt.Errorf("detect timescaledb: %w", err)
+	}
+	if !db.hasTimescale {
+		db.logger.Info("timescaledb not available — running on plain PostgreSQL")
+	}
+	return nil
+}
+
 // getCurrentVersion returns the current migration version
 func (db *DB) getCurrentVersion(ctx context.Context) (int, error) {
 	// Check if migrations table exists
@@ -639,7 +662,7 @@ func (db *DB) getCurrentVersion(ctx context.Context) (int, error) {
 	query := `
 		SELECT EXISTS (
 			SELECT FROM information_schema.tables
-			WHERE table_schema = 'public'
+			WHERE table_schema = current_schema()
 			AND table_name = 'schema_migrations'
 		);
 	`
@@ -673,7 +696,7 @@ func (db *DB) getAppliedVersions(ctx context.Context) (map[int]bool, error) {
 	query := `
 		SELECT EXISTS (
 			SELECT FROM information_schema.tables
-			WHERE table_schema = 'public'
+			WHERE table_schema = current_schema()
 			AND table_name = 'schema_migrations'
 		);
 	`
@@ -717,6 +740,11 @@ func (db *DB) applyMigration(ctx context.Context, migration Migration) error {
 		// Execute migration
 		if _, err := tx.Exec(ctx, migration.Up); err != nil {
 			return fmt.Errorf("failed to execute migration: %w", err)
+		}
+		if db.hasTimescale && migration.TimescaleUp != "" {
+			if _, err := tx.Exec(ctx, migration.TimescaleUp); err != nil {
+				return fmt.Errorf("failed to execute timescale migration: %w", err)
+			}
 		}
 
 		// Record migration
