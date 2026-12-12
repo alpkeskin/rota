@@ -97,6 +97,8 @@ export default function SettingsPage() {
   const [isUpdatingGeoDB, setIsUpdatingGeoDB] = React.useState(false)
   // Raw textarea text; parsed into header lines on change so a trailing newline survives typing.
   const [headersText, setHeadersText] = React.useState<string | null>(null)
+  // Compression only exists on TimescaleDB; assume it until /health says otherwise.
+  const [timescale, setTimescale] = React.useState(true)
 
   React.useEffect(() => {
     const fetchSettings = async () => {
@@ -112,6 +114,7 @@ export default function SettingsPage() {
       }
     }
     fetchSettings()
+    api.getHealth().then((h) => setTimescale(h.timescale !== false)).catch(() => {})
   }, [])
 
   const patch = <K extends keyof Settings>(key: K, value: Partial<Settings[K]>) =>
@@ -368,7 +371,7 @@ export default function SettingsPage() {
       </Section>
 
       {/* Log retention */}
-      <Section title="Log retention" description="Automatic cleanup of proxy request logs in TimescaleDB.">
+      <Section title="Log retention" description="Automatic cleanup of old request logs.">
         <div className="max-w-2xl">
           <SwitchRow id="log-retention-enabled" label="Delete old logs automatically" hint="Without it, request logs grow until you prune them by hand." checked={settings.log_retention.enabled} onChange={(v) => patch("log_retention", { enabled: v })} />
         </div>
@@ -386,6 +389,7 @@ export default function SettingsPage() {
                 </SelectContent>
               </Select>
             </Field>
+            {timescale && (
             <Field id="compression-days" label="Compress after" hint="Compressed chunks read slower but take a fraction of the space.">
               <Select value={String(settings.log_retention.compression_after_days)} onValueChange={(v) => patch("log_retention", { compression_after_days: num(v, 7) })}>
                 <SelectTrigger id="compression-days" className="w-full">
@@ -398,6 +402,7 @@ export default function SettingsPage() {
                 </SelectContent>
               </Select>
             </Field>
+            )}
             <Field id="log-cleanup-interval" label="Run cleanup every">
               <Select value={String(settings.log_retention.cleanup_interval_hours)} onValueChange={(v) => patch("log_retention", { cleanup_interval_hours: num(v, 24) })}>
                 <SelectTrigger id="log-cleanup-interval" className="w-full">

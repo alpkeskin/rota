@@ -28,6 +28,7 @@ import {
   UpdateProxyUserRequest,
   PoolAlertRule,
   CreatePoolAlertRuleRequest,
+  HealthStatus,
 } from "./types"
 
 // Empty by default → same-origin: the browser calls /api and /ws on whatever
@@ -317,6 +318,10 @@ class ApiClient {
   // System Metrics
   async getSystemMetrics(): Promise<SystemMetrics> {
     return this.request<SystemMetrics>("/api/v1/metrics/system")
+  }
+
+  async getHealth(): Promise<HealthStatus> {
+    return this.request<HealthStatus>("/health")
   }
 
   // Settings

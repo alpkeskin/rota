@@ -207,3 +207,29 @@ func (r *LogRepository) DeleteOlderThan(ctx context.Context, duration time.Durat
 
 	return result.RowsAffected(), nil
 }
+
+// PurgeOlderThan deletes rows older than days from table ("logs" or
+// "proxy_requests") in batches of batch rows, so plain PostgreSQL gets
+// retention without long table locks. TimescaleDB uses retention policies.
+func (r *LogRepository) PurgeOlderThan(ctx context.Context, table string, days int, batch int) (int64, error) {
+	if table != "logs" && table != "proxy_requests" {
+		return 0, fmt.Errorf("purge: table %q not allowed", table)
+	}
+	// table is allowlisted above, so formatting it into the query is safe.
+	// Keyed by id, not ctid: ctid is not unique across hypertable chunks. The
+	// outer timestamp filter lets the planner use the timestamp index.
+	query := fmt.Sprintf(`DELETE FROM %[1]s
+		WHERE timestamp < LOCALTIMESTAMP - make_interval(days => $1)
+		  AND id IN (SELECT id FROM %[1]s WHERE timestamp < LOCALTIMESTAMP - make_interval(days => $1) LIMIT $2)`, table)
+	var total int64
+	for {
+		tag, err := r.db.Pool.Exec(ctx, query, days, batch)
+		if err != nil {
+			return total, fmt.Errorf("purge %s: %w", table, err)
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < int64(batch) {
+			return total, nil
+		}
+	}
+}

@@ -449,3 +449,11 @@ export interface ProxyWithTags {
   city_name?: string
   isp?: string
 }
+
+// GET /health (public). timescale=false means plain PostgreSQL: no compression.
+export interface HealthStatus {
+  status: string
+  version: string
+  uptime: number
+  timescale: boolean
+}
