@@ -41,6 +41,7 @@ source.
 | Low-balance alert destination | Per-source alert rules (threshold + webhook + cooldown), same sender as pool alerts. |
 | Pool default target form | Country + city + session mode (rotating, or sticky for N minutes). |
 | Providers with no Go integration | A built-in **Custom gateway** source: the admin enters the gateway and templates; no code. |
+| One gateway, two sources (same provider's second account, or a Custom gateway on a host another source imports) | Refused with a clear error, across all providers (user decision, 2026-12-13). Proxies stay unique per `address + protocol`. |
 | Integrations catalog | A separate dashboard page. |
 | Partner metrics | UTM-tagged links only. Rota sends no data anywhere. |
 
@@ -278,6 +279,29 @@ Template rules (one small renderer, used for all three strings):
 Logo: none (no invented assets). The contract test requires a logo only for
 sponsors; the dashboard shows the name alone when a provider has no logo.
 `Website` points at the README's "Residential targeting" section.
+
+### 3b. Gateway ownership (replaces Phase 1's `Exclusive`)
+
+Proxies are unique per `(address, protocol)`, so two sources that import the
+same gateway would overwrite each other's credentials and `source_id` (and
+with it the targeting rules) on every fetch. Phase 1 guarded only Byteful
+residential, only against other Byteful sources.
+
+```go
+// Exclusive is implemented by providers whose sources import fixed
+// endpoints. Each key is "host:port|protocol", lower case.
+type Exclusive interface {
+    ExclusiveKeys(cfg json.RawMessage) []string
+}
+```
+
+- Byteful: `residential.byteful.com:8765|<protocol>` when `residential` is
+  selected, `mobile.byteful.com:15678|<protocol>` when `mobile` is.
+- Custom gateway: `<address>|<protocol>` from its config.
+- The source handler compares the new config's keys with the keys of **every**
+  other provider source, whatever its provider, and refuses an overlap with
+  `gateway <host:port> (<protocol>) is already imported by source "<name>"`.
+- Plain URL lists are not checked (their lines are unknown until fetched).
 
 ### 4. Engine changes (`core/internal/proxy`)
 
