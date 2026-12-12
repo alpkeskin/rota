@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -13,13 +15,7 @@ import (
 	"github.com/alpkeskin/rota/core/internal/models"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
-	"golang.org/x/crypto/bcrypt"
 )
-
-// bcryptCompare is a thin wrapper so the hot-path resolve() doesn't need a DB call.
-func bcryptCompare(hash, password string) error {
-	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
-}
 
 // userChainKey is the context key that carries the resolved *PoolChain.
 type userChainKey struct{}
@@ -27,14 +23,12 @@ type userChainKey struct{}
 // UserChainContextKey is exported for use in the handler.
 var UserChainContextKey = userChainKey{}
 
-// userEntry caches a resolved PoolChain and the verified password hash for a user.
-// This avoids bcrypt on every request — bcrypt only runs on first auth or after TTL expiry.
+// userEntry caches a resolved PoolChain and a digest of the password bcrypt
+// accepted, so bcrypt only runs on first auth or after TTL expiry.
 type userEntry struct {
 	chain     *PoolChain
 	expiresAt time.Time
-	// passwordHash is the bcrypt hash we verified against. If the user changes their
-	// password the hash changes, causing a cache miss on next TTL expiry.
-	verifiedPwHash string
+	pwDigest  [32]byte // sha256 of the verified password; never stored outside memory
 }
 
 // UserAuthMiddleware resolves Proxy-Authorization credentials against proxy_users.
@@ -138,10 +132,8 @@ func (m *UserAuthMiddleware) HandleConnect(req *http.Request) (*http.Request, *h
 }
 
 // resolve authenticates the user and returns a warm PoolChain.
-// bcrypt is only called on first auth or after the cache TTL expires (60s).
-// On cache hits the incoming password is compared directly against the cached
-// bcrypt hash using bcrypt.CompareHashAndPassword — but this only happens once
-// per 60-second window, not on every request.
+// bcrypt is only called on first auth or after the cache TTL expires (60s);
+// cache hits compare a sha256 digest in constant time.
 func (m *UserAuthMiddleware) resolve(ctx context.Context, username, password string) (*PoolChain, error) {
 	now := time.Now()
 
@@ -151,11 +143,8 @@ func (m *UserAuthMiddleware) resolve(ctx context.Context, username, password str
 	m.mu.RUnlock()
 
 	if hit && now.Before(entry.expiresAt) {
-		// Verify password against the cached hash — no DB round-trip, no new bcrypt work.
-		// bcrypt.CompareHashAndPassword is still ~30ms but we avoid the DB SELECT.
-		// For even higher throughput, consider storing a fast HMAC of password+secret
-		// instead — but bcrypt cache is sufficient for most workloads.
-		if err := bcryptCompare(entry.verifiedPwHash, password); err != nil {
+		digest := sha256.Sum256([]byte(password))
+		if subtle.ConstantTimeCompare(digest[:], entry.pwDigest[:]) != 1 {
 			return nil, fmt.Errorf("invalid credentials")
 		}
 		return entry.chain, nil
@@ -174,9 +163,9 @@ func (m *UserAuthMiddleware) resolve(ctx context.Context, username, password str
 
 	m.mu.Lock()
 	m.cache[username] = userEntry{
-		chain:          chain,
-		expiresAt:      now.Add(60 * time.Second),
-		verifiedPwHash: user.PasswordHash,
+		chain:     chain,
+		expiresAt: now.Add(60 * time.Second),
+		pwDigest:  sha256.Sum256([]byte(password)),
 	}
 	m.mu.Unlock()
 
