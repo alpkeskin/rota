@@ -29,8 +29,8 @@ type fakeTargeter struct {
 	apply func(cfg map[string]string, u providers.Upstream, t providers.Target) providers.Upstream
 }
 
-func (f *fakeTargeter) Info() providers.Info                     { return providers.Info{ID: f.id, Name: f.id} }
-func (f *fakeTargeter) Validate(json.RawMessage) error           { return nil }
+func (f *fakeTargeter) Info() providers.Info                                     { return providers.Info{ID: f.id, Name: f.id} }
+func (f *fakeTargeter) Validate(json.RawMessage) error                           { return nil }
 func (f *fakeTargeter) Fetch(context.Context, json.RawMessage) ([]string, error) { return nil, nil }
 func (f *fakeTargeter) Targeting(raw json.RawMessage) (*providers.Targeting, error) {
 	var cfg map[string]string
@@ -316,4 +316,3 @@ func TestTargetingConnect(t *testing.T) {
 		t.Errorf("CONNECT auth = %v", got)
 	}
 }
-
