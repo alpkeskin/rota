@@ -207,7 +207,7 @@ type Provider interface {
     (matches `MergeSecrets`)
   - select → `Select`
   - multiselect → checkbox group
-  - country → `GeoSelector` (single)
+  - country → `Input` (2 letters, lowercased; `GeoSelector` builds pools, so it does not fit)
   - bool → `Switch`
 - `sources/page.tsx`:
   - The Type select lists "URL list" + `getProviders()`.
