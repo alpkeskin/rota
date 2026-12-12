@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { PageHeader, Content, EmptyLine, LoadingLine } from "@/components/page-header"
 import { StatStrip } from "@/components/stat-strip"
-import { ErrorStatus, OkStatus, PendingStatus, RunningStatus } from "@/components/status"
+import { ErrorStatus, OkStatus, PendingStatus, RunningStatus, Tag } from "@/components/status"
 import { count, formatDateTime, humanizeMinutes, relative } from "@/lib/format"
 
 const PROTOCOLS = ["http", "https", "socks4", "socks4a", "socks5"] as const
@@ -319,7 +319,7 @@ export default function SourcesPage() {
       </Content>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <form onSubmit={handleSave} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{editSource ? "Edit source" : "Add source"}</DialogTitle>
@@ -360,20 +360,16 @@ export default function SourcesPage() {
             {isProvider ? (
               provider && (
                 <>
-                  <div className="border-border flex items-start gap-3 rounded-md border p-3">
-                    {/* eslint-disable-next-line @next/next/no-img-element -- SVG served by the core API */}
-                    <img src={api.providerLogoUrl(provider.id)} alt="" className="h-8 w-auto shrink-0" />
-                    <div className="min-w-0 space-y-1">
+                  <div className="border-border border-b pb-4">
+                    <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-foreground text-sm font-medium">{provider.name}</span>
-                        {provider.sponsor && (
-                          <span className="border-border text-muted-foreground rounded border px-1.5 text-[0.625rem] leading-4 uppercase tracking-wide">Sponsor</span>
-                        )}
+                        <span className="font-semibold tracking-tight">{provider.name}</span>
+                        {provider.sponsor && <Tag strong>Sponsor</Tag>}
                       </div>
-                      <p className="text-muted-foreground text-[0.6875rem] leading-4">{provider.description}</p>
-                      {provider.promo && <p className="text-foreground text-[0.6875rem] leading-4">{provider.promo}</p>}
-                      <a href={provider.website} target="_blank" rel="noopener noreferrer" className="text-foreground text-[0.6875rem] underline underline-offset-2">
-                        Get an account
+                      <p className="text-muted-foreground">{provider.description}</p>
+                      {provider.promo && <p className="text-muted-foreground">{provider.promo}</p>}
+                      <a href={provider.website} target="_blank" rel="noopener noreferrer" className="font-medium underline-offset-4 hover:underline">
+                        Get a {provider.name} account
                       </a>
                     </div>
                   </div>

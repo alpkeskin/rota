@@ -360,11 +360,6 @@ class ApiClient {
     return this.request("/api/v1/providers")
   }
 
-  // Public endpoint: usable directly as an <img> src.
-  providerLogoUrl(id: string): string {
-    return `${this.baseUrl}/api/v1/providers/${encodeURIComponent(id)}/logo`
-  }
-
   async getSources(): Promise<{ sources: ProxySource[] }> {
     return this.request("/api/v1/sources")
   }

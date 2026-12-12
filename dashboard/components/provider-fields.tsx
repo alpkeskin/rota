@@ -28,7 +28,7 @@ interface Props {
   fields: ProviderField[]
   value: ProviderConfig
   onChange: (next: ProviderConfig) => void
-  /** Editing an existing source: secrets come back masked, empty keeps them. */
+  /** Editing an existing source: secrets come back masked; empty keeps the stored value. */
   editing: boolean
 }
 
@@ -111,7 +111,7 @@ export function ProviderFields({ fields, value, onChange, editing }: Props) {
               type={secret ? "password" : "text"}
               className="font-mono"
               autoComplete="off"
-              placeholder={secret && editing ? "Leave empty to keep the saved key" : undefined}
+              placeholder={secret && editing ? "unchanged" : undefined}
               value={str}
               onChange={(e) => set(f.key, e.target.value)}
             />

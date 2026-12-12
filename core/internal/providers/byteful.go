@@ -57,7 +57,7 @@ func (b *byteful) Info() Info {
 		Fields: []Field{
 			{Key: "public_key", Label: "Public API key", Type: FieldSecret, Required: true, Help: "In your Byteful dashboard under Developer → API keys."},
 			{Key: "private_key", Label: "Private API key", Type: FieldSecret, Required: true},
-			{Key: "proxy_types", Label: "Proxy types", Type: FieldMultiSelect, Required: true, Options: []Option{
+			{Key: "proxy_types", Label: "Proxy types", Type: FieldMultiSelect, Required: true, Default: []string{"residential"}, Options: []Option{
 				{Value: "isp", Label: "ISP"},
 				{Value: "datacenter", Label: "Datacenter"},
 				{Value: "residential", Label: "Residential"},

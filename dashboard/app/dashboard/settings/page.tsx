@@ -21,6 +21,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { PageHeader, Section, LoadingLine } from "@/components/page-header"
+import { HealthLine } from "@/components/status"
 import { api } from "@/lib/api"
 import { Settings } from "@/lib/types"
 import { formatDateTime } from "@/lib/format"
@@ -213,9 +214,11 @@ export default function SettingsPage() {
       {/* Admin account */}
       <Section title="Admin account" description={<>Dashboard sign-in. Signed in as <span className="font-mono">{adminUsername}</span>.</>}>
         {envManaged && (
-          <p role="status" className="border-border text-foreground mb-4 max-w-2xl rounded-md border p-3 text-[0.6875rem] leading-4">
-            <span className="font-medium">ROTA_ADMIN_PASSWORD is set.</span> It replaces these credentials every time the core starts, so changes made here are lost on restart. Remove it from the environment to manage the account here.
-          </p>
+          <div role="status" className="mb-4 max-w-2xl">
+            <HealthLine tone="warning">
+              <span className="font-mono">ROTA_ADMIN_PASSWORD</span> is set, so the core restores it on every start and changes made here are lost. Unset it to manage the account here.
+            </HealthLine>
+          </div>
         )}
         <form onSubmit={handleChangePassword} className="max-w-2xl">
           <div className={grid}>
