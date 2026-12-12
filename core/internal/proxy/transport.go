@@ -151,7 +151,8 @@ func CreateProxyTransport(p *models.Proxy) (*http.Transport, error) {
 			return nil, fmt.Errorf("failed to create SOCKS5 dialer: %w", err)
 		}
 
-		transport.Dial = dialer.Dial
+		// DialContext lets the request's timeout abort a hung SOCKS handshake.
+		transport.DialContext = dialer.(proxyDialer.ContextDialer).DialContext
 	default:
 		return nil, fmt.Errorf("unsupported proxy protocol: %s", p.Protocol)
 	}

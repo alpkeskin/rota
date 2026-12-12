@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -15,7 +14,6 @@ import (
 	"github.com/alpkeskin/rota/core/internal/models"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 	"github.com/google/uuid"
-	proxyDialer "golang.org/x/net/proxy"
 )
 
 // UpstreamProxyHandler handles requests with upstream proxy rotation
@@ -528,7 +526,7 @@ func (h *UpstreamProxyHandler) tryConnectWithRetries(selectedProxy *models.Proxy
 	var lastErr error
 
 	for retry := 0; retry < maxRetries; retry++ {
-		conn, err := h.connectViaProxy(selectedProxy, host)
+		conn, err := connectViaProxyStandalone(selectedProxy, host, h.getSettings())
 		if err != nil {
 			lastErr = fmt.Errorf("proxy %s failed: %w", selectedProxy.Address, err)
 			if retry < maxRetries-1 {
@@ -540,111 +538,6 @@ func (h *UpstreamProxyHandler) tryConnectWithRetries(selectedProxy *models.Proxy
 	}
 
 	return nil, lastErr
-}
-
-// connectViaProxy establishes a connection through a specific proxy
-func (h *UpstreamProxyHandler) connectViaProxy(proxy *models.Proxy, host string) (net.Conn, error) {
-	switch proxy.Protocol {
-	case "socks5":
-		var dialer proxyDialer.Dialer
-		var err error
-
-		if proxy.Username != nil && *proxy.Username != "" {
-			password := ""
-			if proxy.Password != nil {
-				password = *proxy.Password
-			}
-			auth := &proxyDialer.Auth{
-				User:     *proxy.Username,
-				Password: password,
-			}
-			dialer, err = proxyDialer.SOCKS5("tcp", proxy.Address, auth, proxyDialer.Direct)
-		} else {
-			dialer, err = proxyDialer.SOCKS5("tcp", proxy.Address, nil, proxyDialer.Direct)
-		}
-
-		if err != nil {
-			return nil, fmt.Errorf("failed to create SOCKS5 dialer: %w", err)
-		}
-
-		conn, err := dialer.Dial("tcp", host)
-		if err != nil {
-			return nil, fmt.Errorf("failed to connect to %s via SOCKS5 proxy %s: %w", host, proxy.Address, err)
-		}
-
-		return conn, nil
-
-	case "http", "https":
-		return h.connectViaHTTPProxy(proxy, host)
-
-	default:
-		return nil, fmt.Errorf("unsupported proxy protocol for CONNECT: %s", proxy.Protocol)
-	}
-}
-
-// connectViaHTTPProxy establishes a connection through HTTP proxy using CONNECT method
-func (h *UpstreamProxyHandler) connectViaHTTPProxy(proxy *models.Proxy, host string) (net.Conn, error) {
-	timeout := time.Duration(h.getSettings().Timeout) * time.Second
-	if timeout < 60*time.Second {
-		timeout = 60 * time.Second
-	}
-
-	conn, err := net.DialTimeout("tcp", proxy.Address, timeout)
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to proxy %s: %w", proxy.Address, err)
-	}
-
-	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to set connection deadline: %w", err)
-	}
-
-	connectReq := fmt.Sprintf("CONNECT %s HTTP/1.1\r\n", host)
-	connectReq += fmt.Sprintf("Host: %s\r\n", host)
-
-	if proxy.Username != nil && *proxy.Username != "" {
-		password := ""
-		if proxy.Password != nil {
-			password = *proxy.Password
-		}
-		auth := *proxy.Username + ":" + password
-		encoded := base64.StdEncoding.EncodeToString([]byte(auth))
-		connectReq += fmt.Sprintf("Proxy-Authorization: Basic %s\r\n", encoded)
-	}
-
-	connectReq += "User-Agent: Rota-Proxy/1.0\r\n"
-	connectReq += "Proxy-Connection: Keep-Alive\r\n"
-	connectReq += "\r\n"
-
-	if _, err = conn.Write([]byte(connectReq)); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to send CONNECT request: %w", err)
-	}
-
-	// Read the response up to the end of the header block without over-reading
-	// into the tunnel stream (see readCONNECTResponse / issue #19). A bufio
-	// reader would buffer the target's first TLS bytes past the header and lose
-	// them when the raw conn is handed to the tunnel.
-	statusLine, err := readCONNECTResponse(conn)
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to read CONNECT response: %w", err)
-	}
-
-	// Parse status: "HTTP/1.x 200 ..."
-	parts := strings.SplitN(strings.TrimSpace(statusLine), " ", 3)
-	if len(parts) < 2 || parts[1] != "200" {
-		conn.Close()
-		return nil, fmt.Errorf("CONNECT request failed: %s", strings.TrimSpace(statusLine))
-	}
-
-	// Clear deadline for the tunnel phase.
-	if err := conn.SetDeadline(time.Time{}); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("failed to clear connection deadline: %w", err)
-	}
-
-	return conn, nil
 }
 
 // removeHopByHopHeaders removes hop-by-hop headers that shouldn't be proxied

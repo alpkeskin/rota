@@ -78,8 +78,8 @@ func TestCreateProxyTransport_SOCKS5(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProxyTransport: %v", err)
 	}
-	if tr.Dial == nil {
-		t.Fatal("SOCKS5 transport should have Dial function set")
+	if tr.DialContext == nil {
+		t.Fatal("SOCKS5 transport should have DialContext set")
 	}
 }
 

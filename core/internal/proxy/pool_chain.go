@@ -255,9 +255,9 @@ func connectViaProxyStandalone(p *models.Proxy, host string, settings *models.Ro
 
 	switch p.Protocol {
 	case "socks5":
-		return connectViaSocks5(p, host)
+		return connectViaSocks5(p, host, timeout)
 	case "socks4", "socks4a":
-		return connectViaSocks4Standalone(p, host)
+		return connectViaSocks4Standalone(p, host, timeout)
 	case "http", "https":
 		return connectViaHTTPStandalone(p, host, timeout)
 	default:
@@ -268,12 +268,13 @@ func connectViaProxyStandalone(p *models.Proxy, host string, settings *models.Ro
 // connectViaSocks4Standalone dials host through a SOCKS4/SOCKS4A proxy using the
 // h12.io/socks package (the same dialer the HTTP transport path uses). Routing
 // socks4 through the x/net SOCKS5 dialer speaks the wrong protocol (AUD-2).
-func connectViaSocks4Standalone(p *models.Proxy, host string) (net.Conn, error) {
-	// URI format understood by socks.Dial: socks4://[user@]host:port
+func connectViaSocks4Standalone(p *models.Proxy, host string, timeout time.Duration) (net.Conn, error) {
+	// URI format understood by socks.Dial: socks4://[user@]host:port?timeout=30s
 	proxyURL := p.Protocol + "://" + p.Address
 	if p.Username != nil && *p.Username != "" {
 		proxyURL = fmt.Sprintf("%s://%s@%s", p.Protocol, *p.Username, p.Address)
 	}
+	proxyURL += "?timeout=" + timeout.String()
 	conn, err := socks.Dial(proxyURL)("tcp", host)
 	if err != nil {
 		return nil, fmt.Errorf("socks4 dial %s via %s: %w", host, p.Address, err)
