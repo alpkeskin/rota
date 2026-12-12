@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alpkeskin/rota/core/internal/api/handlers"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/golang-jwt/jwt/v5"
@@ -40,8 +41,7 @@ func LoggerMiddleware(log *logger.Logger) func(next http.Handler) http.Handler {
 //   - ?token=<token> query param (WebSocket connections)
 //
 // Returns 401 if missing, invalid, or expired.
-func JWTMiddleware(secret string) func(next http.Handler) http.Handler {
-	key := []byte(secret)
+func JWTMiddleware(key *handlers.SigningKey) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tokenStr := extractToken(r)
@@ -55,7 +55,7 @@ func JWTMiddleware(secret string) func(next http.Handler) http.Handler {
 				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 					return nil, jwt.ErrSignatureInvalid
 				}
-				return key, nil
+				return key.Get(), nil
 			})
 			if err != nil || !token.Valid {
 				w.Header().Set("Content-Type", "application/json")

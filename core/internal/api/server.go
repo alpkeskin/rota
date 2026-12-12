@@ -38,7 +38,7 @@ type Server struct {
 	logger            *logger.Logger
 	db                *database.DB
 	port              int
-	jwtSecret         string
+	jwtKey            *handlers.SigningKey
 	authRL            *authRateLimiter
 	corsOrigins       []string
 	trustProxyHeaders bool
@@ -93,28 +93,46 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 
 	// An explicitly set ROTA_ADMIN_PASSWORD is the recovery path for a lost
 	// password: it wins over whatever is stored. A generated one never does.
+	adminReset := false
 	if !cfg.AdminPassGenerated {
 		if changed, err := adminRepo.ResetFromEnv(context.Background(), cfg.AdminUser, cfg.AdminPass); err != nil {
 			log.Warn("failed to apply admin credentials from env", "error", err)
 		} else if changed {
 			log.Warn("admin credentials reset from ROTA_ADMIN_USER/ROTA_ADMIN_PASSWORD; unset ROTA_ADMIN_PASSWORD to keep dashboard changes")
+			adminReset = true
 		}
 	}
 
 	// The JWT signing key is persisted in the database so a restart (deploy,
 	// crash, `docker restart`) does not log every dashboard session out.
 	// JWT_SECRET overrides it for operators who manage the key themselves.
+	// A password change rotates the key (revoking older tokens): persisted
+	// unless JWT_SECRET pins it, then in memory until the next restart.
+	secrets := repository.NewSecretRepository(db)
+	newSecret := secrets.RotateJWTSecret
 	jwtSecret := cfg.JWTSecret
-	if jwtSecret == "" {
-		secret, created, err := repository.NewSecretRepository(db).EnsureJWTSecret(context.Background())
+	if jwtSecret != "" {
+		newSecret = func(context.Context) (string, error) { return generateJWTSecret(), nil }
+	} else {
+		var secret string
+		var err error
+		if adminReset {
+			// The env reset is the recovery path after a leak: revoke old tokens.
+			secret, err = secrets.RotateJWTSecret(context.Background())
+		} else {
+			var created bool
+			secret, created, err = secrets.EnsureJWTSecret(context.Background())
+			if created {
+				log.Info("generated and stored a new JWT secret")
+			}
+		}
 		if err != nil {
 			log.Warn("failed to load persisted JWT secret; sessions will not survive this restart", "error", err)
 			secret = generateJWTSecret()
-		} else if created {
-			log.Info("generated and stored a new JWT secret")
 		}
 		jwtSecret = secret
 	}
+	jwtKey := handlers.NewSigningKey(jwtSecret)
 
 	// Create usage tracker for health checks
 	tracker := proxy.NewUsageTracker(proxyRepo)
@@ -133,7 +151,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	poolSvc := services.NewPoolService(poolRepo, proxyRepo, log)
 
 	// Initialize handlers
-	authHandler := handlers.NewAuthHandler(settingsRepo, adminRepo, log, jwtSecret, !cfg.AdminPassGenerated)
+	authHandler := handlers.NewAuthHandler(settingsRepo, adminRepo, log, jwtKey, newSecret, !cfg.AdminPassGenerated)
 	healthHandler := handlers.NewHealthHandler(db, proxyRepo, log)
 	dashboardHandler := handlers.NewDashboardHandler(dashboardRepo, proxyRepo, log)
 	proxyHandler := handlers.NewProxyHandler(proxyRepo, healthChecker, log)
@@ -184,7 +202,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		logger:               log,
 		db:                   db,
 		port:                 cfg.APIPort,
-		jwtSecret:            jwtSecret,
+		jwtKey:               jwtKey,
 		authRL:               authRL,
 		corsOrigins:          cfg.CORSAllowedOrigins,
 		trustProxyHeaders:    cfg.TrustProxyHeaders,
@@ -304,7 +322,7 @@ func (s *Server) setupRoutes() {
 
 	// ── Protected routes (JWT required) ────────────────────────────────────
 	s.router.Route("/api/v1", func(r chi.Router) {
-		r.Use(JWTMiddleware(s.jwtSecret))
+		r.Use(JWTMiddleware(s.jwtKey))
 
 		// Auth (require token — change-password, whoami)
 		r.Post("/auth/change-password", s.authHandler.ChangePassword)
@@ -389,8 +407,8 @@ func (s *Server) setupRoutes() {
 	})
 
 	// WebSocket routes — protected via token query param
-	s.router.With(JWTMiddleware(s.jwtSecret)).Get("/ws/dashboard", s.websocketHandler.DashboardWebSocket)
-	s.router.With(JWTMiddleware(s.jwtSecret)).Get("/ws/logs", s.websocketHandler.LogsWebSocket)
+	s.router.With(JWTMiddleware(s.jwtKey)).Get("/ws/dashboard", s.websocketHandler.DashboardWebSocket)
+	s.router.With(JWTMiddleware(s.jwtKey)).Get("/ws/logs", s.websocketHandler.LogsWebSocket)
 }
 
 // Start starts the API server
