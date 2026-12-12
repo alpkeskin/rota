@@ -642,16 +642,38 @@ func (db *DB) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// DetectTimescale records whether the timescaledb extension can be used.
+// DetectTimescale records whether TimescaleDB can actually be used: the
+// extension must be available, enable cleanly (managed hosts may list it
+// without allowing it), and run under the community license (the Apache
+// edition has no retention/compression policies). Otherwise Rota runs on
+// plain PostgreSQL.
 func (db *DB) DetectTimescale(ctx context.Context) error {
+	db.hasTimescale = false
+	var available bool
 	if err := db.Pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb')`,
-	).Scan(&db.hasTimescale); err != nil {
+	).Scan(&available); err != nil {
 		return fmt.Errorf("detect timescaledb: %w", err)
 	}
-	if !db.hasTimescale {
+	if !available {
 		db.logger.Info("timescaledb not available — running on plain PostgreSQL")
+		return nil
 	}
+	if _, err := db.Pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS timescaledb`); err != nil {
+		db.logger.Warn("timescaledb is listed but cannot be enabled — running on plain PostgreSQL", "error", err)
+		return nil
+	}
+	var license string
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT COALESCE(current_setting('timescaledb.license', true), '')`,
+	).Scan(&license); err != nil {
+		return fmt.Errorf("detect timescaledb license: %w", err)
+	}
+	if license == "apache" {
+		db.logger.Warn("timescaledb runs under the apache license (no retention/compression policies) — running on plain PostgreSQL")
+		return nil
+	}
+	db.hasTimescale = true
 	return nil
 }
 

@@ -22,12 +22,11 @@ func TestMigratePlainPostgres(t *testing.T) {
 	db := migrated(t)
 	ctx := context.Background()
 
-	var available bool
-	if err := db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='timescaledb')`).Scan(&available); err != nil {
-		t.Fatal(err)
-	}
-	if db.HasTimescale() != available {
-		t.Fatalf("HasTimescale()=%v, extension available=%v", db.HasTimescale(), available)
+	if db.HasTimescale() {
+		var installed bool
+		if err := db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='timescaledb')`).Scan(&installed); err != nil || !installed {
+			t.Fatalf("HasTimescale() but extension not installed (err=%v)", err)
+		}
 	}
 	for _, table := range []string{"logs", "proxy_requests", "proxies", "proxy_sources"} {
 		var ok bool
@@ -52,5 +51,26 @@ func TestMigrateIdempotent(t *testing.T) {
 	}
 	if after := count(); after != before {
 		t.Fatalf("schema_migrations rows %d → %d", before, after)
+	}
+}
+
+// TestDetectTimescaleApacheLicense: the Apache-licensed TimescaleDB has no
+// compression policies, so Rota must treat it as plain PostgreSQL instead of
+// failing to migrate. Runs only against a server with timescaledb.license=apache.
+func TestDetectTimescaleApacheLicense(t *testing.T) {
+	pool := dbtest.Pool(t)
+	var license string
+	if err := pool.QueryRow(context.Background(), `SELECT COALESCE(current_setting('timescaledb.license', true), '')`).Scan(&license); err != nil {
+		t.Fatal(err)
+	}
+	if license != "apache" {
+		t.Skipf("needs timescaledb.license=apache, server has %q", license)
+	}
+	db := database.NewFromPool(pool, logger.New("error"))
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate on apache-licensed TimescaleDB: %v", err)
+	}
+	if db.HasTimescale() {
+		t.Fatal("HasTimescale() = true with the apache license; compression policies would fail")
 	}
 }
