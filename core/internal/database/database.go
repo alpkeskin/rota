@@ -70,6 +70,8 @@ func New(ctx context.Context, cfg *config.DatabaseConfig, poolCfg *Config, log *
 	poolConfig.MaxConnLifetime = poolCfg.MaxConnLifetime
 	poolConfig.MaxConnIdleTime = poolCfg.MaxConnIdleTime
 	poolConfig.HealthCheckPeriod = poolCfg.HealthCheckPeriod
+	// Timestamp columns carry no zone and are read back as UTC, so NOW() must be UTC too.
+	poolConfig.ConnConfig.RuntimeParams["timezone"] = "UTC"
 
 	// Set connect timeout
 	connectCtx, cancel := context.WithTimeout(ctx, poolCfg.ConnectTimeout)
