@@ -132,7 +132,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	poolSvc := services.NewPoolService(poolRepo, proxyRepo, log)
 
 	// Initialize handlers
-	authHandler := handlers.NewAuthHandler(settingsRepo, adminRepo, log, jwtSecret, cfg.AdminUser, cfg.AdminPass)
+	authHandler := handlers.NewAuthHandler(settingsRepo, adminRepo, log, jwtSecret, !cfg.AdminPassGenerated)
 	healthHandler := handlers.NewHealthHandler(db, proxyRepo, log)
 	dashboardHandler := handlers.NewDashboardHandler(dashboardRepo, proxyRepo, log)
 	proxyHandler := handlers.NewProxyHandler(proxyRepo, healthChecker, log)

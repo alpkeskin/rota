@@ -19,11 +19,15 @@ type AuthHandler struct {
 	adminRepo    *repository.AdminRepository
 	logger       *logger.Logger
 	jwtSecret    []byte
+	// envManaged: ROTA_ADMIN_PASSWORD is set and overrides the stored
+	// credentials on every boot, so dashboard changes do not persist.
+	envManaged bool
 }
 
 // NewAuthHandler creates a new AuthHandler
-func NewAuthHandler(settingsRepo *repository.SettingsRepository, adminRepo *repository.AdminRepository, log *logger.Logger, jwtSecret, _, _ string) *AuthHandler {
+func NewAuthHandler(settingsRepo *repository.SettingsRepository, adminRepo *repository.AdminRepository, log *logger.Logger, jwtSecret string, envManaged bool) *AuthHandler {
 	return &AuthHandler{
+		envManaged:   envManaged,
 		settingsRepo: settingsRepo,
 		adminRepo:    adminRepo,
 		logger:       log,
@@ -32,6 +36,7 @@ func NewAuthHandler(settingsRepo *repository.SettingsRepository, adminRepo *repo
 }
 
 // Login handles user login for dashboard/API access
+//
 //	@Summary		User login
 //	@Description	Authenticate user and receive JWT token
 //	@Tags			auth
@@ -138,7 +143,7 @@ func (h *AuthHandler) GetAdminInfo(w http.ResponseWriter, r *http.Request) {
 		h.errorResponse(w, http.StatusInternalServerError, "Failed to get admin info")
 		return
 	}
-	h.jsonResponse(w, http.StatusOK, map[string]string{"username": username})
+	h.jsonResponse(w, http.StatusOK, map[string]any{"username": username, "env_managed": h.envManaged})
 }
 
 // usernameFromRequest extracts the username from the JWT Bearer token

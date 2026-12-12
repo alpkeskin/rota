@@ -195,8 +195,9 @@ TLS certificate automatically:
 # .env
 SITE_ADDRESS=rota.example.com
 DB_PASSWORD=a-strong-random-password
-ROTA_ADMIN_PASSWORD=a-strong-password
 ```
+
+The admin password is generated on first boot (`make password` prints it).
 
 ```bash
 docker compose up -d --build

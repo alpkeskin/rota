@@ -121,7 +121,7 @@ class ApiClient {
     return response
   }
 
-  async getAdminInfo(): Promise<{ username: string }> {
+  async getAdminInfo(): Promise<{ username: string; env_managed?: boolean }> {
     return this.request("/api/v1/auth/me")
   }
 

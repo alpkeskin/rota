@@ -99,6 +99,8 @@ export default function SettingsPage() {
   const [headersText, setHeadersText] = React.useState<string | null>(null)
   // Compression only exists on TimescaleDB; assume it until /health says otherwise.
   const [timescale, setTimescale] = React.useState(true)
+  // ROTA_ADMIN_PASSWORD is set: it overrides the stored credentials on every boot.
+  const [envManaged, setEnvManaged] = React.useState(false)
 
   React.useEffect(() => {
     const fetchSettings = async () => {
@@ -106,6 +108,7 @@ export default function SettingsPage() {
         const [data, adminInfo] = await Promise.all([api.getSettings(), api.getAdminInfo()])
         setSettings(data)
         setAdminUsername(adminInfo.username)
+        setEnvManaged(adminInfo.env_managed === true)
         setNewUsername(adminInfo.username)
       } catch (error) {
         console.error("Failed to fetch settings:", error)
@@ -209,6 +212,11 @@ export default function SettingsPage() {
 
       {/* Admin account */}
       <Section title="Admin account" description={<>Dashboard sign-in. Signed in as <span className="font-mono">{adminUsername}</span>.</>}>
+        {envManaged && (
+          <p role="status" className="border-border text-foreground mb-4 max-w-2xl rounded-md border p-3 text-[0.6875rem] leading-4">
+            <span className="font-medium">ROTA_ADMIN_PASSWORD is set.</span> It replaces these credentials every time the core starts, so changes made here are lost on restart. Remove it from the environment to manage the account here.
+          </p>
+        )}
         <form onSubmit={handleChangePassword} className="max-w-2xl">
           <div className={grid}>
             <Field id="admin-username" label="Username" hint="Leave unchanged to keep the current one.">
