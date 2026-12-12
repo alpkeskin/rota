@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -83,16 +84,16 @@ func TestBytefulBadResponse(t *testing.T) {
 	}
 }
 
-func TestBytefulExclusiveKey(t *testing.T) {
+func TestBytefulExclusiveKeys(t *testing.T) {
 	b := &byteful{}
-	for cfg, want := range map[string]string{
-		`{"public_key":"a","private_key":"b","proxy_types":["isp"]}`:                             "",
-		`{"public_key":"a","private_key":"b","proxy_types":["isp","residential"]}`:               "residential/http",
-		`{"public_key":"a","private_key":"b","proxy_types":["residential"],"protocol":"socks5"}`: "residential/socks5",
-		`{"public_key":"a","private_key":"b","proxy_types":["residential"],"country":"gb"}`:      "residential/http",
+	for cfg, want := range map[string][]string{
+		`{"public_key":"a","private_key":"b","proxy_types":["isp"]}`:                             nil,
+		`{"public_key":"a","private_key":"b","proxy_types":["isp","residential"]}`:               {"residential.byteful.com:8765|http"},
+		`{"public_key":"a","private_key":"b","proxy_types":["residential"],"protocol":"socks5"}`: {"residential.byteful.com:8765|socks5"},
+		`{"public_key":"a","private_key":"b","proxy_types":["residential"],"country":"gb"}`:      {"residential.byteful.com:8765|http"},
 	} {
-		if got := b.ExclusiveKey(json.RawMessage(cfg)); got != want {
-			t.Errorf("ExclusiveKey(%s) = %q, want %q", cfg, got, want)
+		if got := b.ExclusiveKeys(json.RawMessage(cfg)); !slices.Equal(got, want) {
+			t.Errorf("ExclusiveKeys(%s) = %q, want %q", cfg, got, want)
 		}
 	}
 }

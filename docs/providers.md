@@ -59,16 +59,21 @@ and adds a badge. See [GitHub Sponsors](https://github.com/sponsors/alpkeskin).
 `Validate` is the authority: the form only helps. Validate every field your
 `Fetch` relies on, and reject an empty config.
 
-### Optional: one source per account
+### Optional: one source per gateway
 
-If two sources with the same config would overwrite each other (for example
-one rotating gateway per protocol), implement `Exclusive`:
+Proxies are unique per address and protocol, so two sources that import the
+same gateway would overwrite each other's credentials on every fetch. If your
+sources import fixed endpoints (a rotating gateway, for example), implement
+`Exclusive` and return each one as `host:port|protocol`, lower case:
 
 ```go
-func (a *acme) ExclusiveKey(cfg json.RawMessage) string { return "gateway/" + protocol }
+func (a *acme) ExclusiveKeys(cfg json.RawMessage) []string {
+	return []string{"gw.acme.example:7000|" + protocol}
+}
 ```
 
-Rota refuses a second source with the same non-empty key.
+Rota refuses a source whose keys any other provider source already holds,
+whatever its provider.
 
 ## 2. Add the logo
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -100,20 +101,18 @@ func (b *byteful) parse(raw json.RawMessage) (bytefulConfig, error) {
 	return c, nil
 }
 
-// ExclusiveKey: every residential line has the same host:port, and proxies are
-// unique per address+protocol, so two residential sources on one protocol
-// would overwrite each other's row on every fetch.
-func (b *byteful) ExclusiveKey(raw json.RawMessage) string {
+// ExclusiveKeys: the residential gateway is one host:port shared by every
+// account, so it can belong to one source per protocol.
+func (b *byteful) ExclusiveKeys(raw json.RawMessage) []string {
 	c, err := b.parse(raw)
 	if err != nil {
-		return ""
+		return nil
 	}
-	for _, t := range c.ProxyTypes {
-		if t == "residential" {
-			return "residential/" + c.Protocol
-		}
+	var keys []string
+	if slices.Contains(c.ProxyTypes, "residential") {
+		keys = append(keys, "residential.byteful.com:8765|"+c.Protocol)
 	}
-	return ""
+	return keys
 }
 
 func (b *byteful) Validate(raw json.RawMessage) error {

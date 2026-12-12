@@ -12,7 +12,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"time"
 )
 
 // FieldType tells the dashboard which control to render for a config field.
@@ -55,6 +57,9 @@ type Info struct {
 	Promo       string  `json:"promo,omitempty"` // e.g. a discount code
 	Sponsor     bool    `json:"sponsor"`         // sponsors are listed first and badged
 	Fields      []Field `json:"fields"`
+	// Capabilities is computed by InfoOf from the optional interfaces the
+	// provider implements; never set it by hand.
+	Capabilities []string `json:"capabilities"`
 }
 
 // Provider fetches proxies from a provider's API.
@@ -68,11 +73,117 @@ type Provider interface {
 	Fetch(ctx context.Context, cfg json.RawMessage) ([]string, error)
 }
 
-// Exclusive is implemented by providers whose config can claim something only
-// one source may own. Two sources of the same provider whose non-empty keys
-// match are refused.
+// Upstream is what the engine dials: one proxy's address and credentials.
+type Upstream struct {
+	Address  string // host:port
+	Username string
+	Password string
+}
+
+// Targeting is what one source's proxies accept. Built once per source.
+type Targeting struct {
+	Keys       []string              // subset of TargetKeys
+	MaxTTL     time.Duration         // 0 = no ttl support
+	Targetable func(u Upstream) bool // nil = every proxy of the source
+	// Apply returns the upstream to dial for t. It replaces the parts t sets
+	// and keeps the stored value for parts t leaves empty.
+	Apply func(u Upstream, t Target) (Upstream, error)
+}
+
+// Supports returns the keys of t these rules can't serve: keys not in Keys,
+// and ttl when it exceeds MaxTTL.
+func (tg *Targeting) Supports(t Target) []string {
+	var missing []string
+	for _, k := range t.Keys() {
+		if !slices.Contains(tg.Keys, k) || (k == KeyTTL && t.TTL > tg.MaxTTL) {
+			missing = append(missing, k)
+		}
+	}
+	return missing
+}
+
+// Targeter is optional. cfg is the source's provider_config. Return
+// (nil, nil) when this source's proxies can't be targeted.
+type Targeter interface {
+	Targeting(cfg json.RawMessage) (*Targeting, error)
+}
+
+// Meter kinds.
+const (
+	MeterMoney = "money"
+	MeterBytes = "bytes"
+	MeterCount = "count"
+	MeterDate  = "date"
+)
+
+// Meter is one balance figure a provider reports.
+type Meter struct {
+	Key      string     `json:"key"`                // stable within the provider, e.g. "credit"
+	Label    string     `json:"label"`              // e.g. "Credit", "Residential traffic"
+	Kind     string     `json:"kind"`               // money | bytes | count | date
+	Value    *int64     `json:"value,omitempty"`    // money in minor units; bytes; count
+	Limit    *int64     `json:"limit,omitempty"`    // same unit, when the plan has a cap
+	Currency string     `json:"currency,omitempty"` // ISO 4217 for money; "" = unknown
+	Date     *time.Time `json:"date,omitempty"`     // for "date", e.g. plan expiry
+}
+
+// Balancer is optional: providers whose account balance can be read.
+type Balancer interface {
+	Balance(ctx context.Context, cfg json.RawMessage) ([]Meter, error)
+}
+
+// Previewer is optional: providers whose upstream can be built from config
+// alone, so the dashboard can preview a target before the first fetch.
+type Previewer interface {
+	PreviewUpstream(cfg json.RawMessage) (Upstream, error)
+}
+
+// InfoOf returns p.Info() with Capabilities filled from its interfaces.
+func InfoOf(p Provider) Info {
+	info := p.Info()
+	info.Capabilities = []string{}
+	if _, ok := p.(Targeter); ok {
+		info.Capabilities = append(info.Capabilities, "targeting")
+	}
+	if _, ok := p.(Balancer); ok {
+		info.Capabilities = append(info.Capabilities, "balance")
+	}
+	if _, ok := p.(Previewer); ok {
+		info.Capabilities = append(info.Capabilities, "preview")
+	}
+	return info
+}
+
+// TargetingFor returns the targeting rules of a source, or (nil, nil) when
+// its provider is empty, unknown or not a Targeter.
+func TargetingFor(provider string, cfg json.RawMessage) (*Targeting, error) {
+	p, ok := registry[provider]
+	if !ok {
+		return nil, nil
+	}
+	tp, ok := p.(Targeter)
+	if !ok {
+		return nil, nil
+	}
+	return tp.Targeting(cfg)
+}
+
+// Exclusive is implemented by providers whose sources import fixed
+// endpoints. Proxies are unique per (address, protocol), so two sources
+// importing the same gateway would overwrite each other's row on every
+// fetch. Each key is "host:port|protocol", lower case; the source API refuses
+// a key any other provider source already holds.
 type Exclusive interface {
-	ExclusiveKey(cfg json.RawMessage) string
+	ExclusiveKeys(cfg json.RawMessage) []string
+}
+
+// ExclusiveKeysFor returns the gateway keys a source config claims, or nil.
+func ExclusiveKeysFor(provider string, cfg json.RawMessage) []string {
+	ex, ok := registry[provider].(Exclusive)
+	if !ok {
+		return nil
+	}
+	return ex.ExclusiveKeys(cfg)
 }
 
 var registry = map[string]Provider{}
@@ -93,7 +204,7 @@ func Register(p Provider) {
 func List() []Info {
 	out := make([]Info, 0, len(registry))
 	for _, p := range registry {
-		out = append(out, p.Info())
+		out = append(out, InfoOf(p))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Sponsor != out[j].Sponsor {

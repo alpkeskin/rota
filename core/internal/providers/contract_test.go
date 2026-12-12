@@ -3,7 +3,9 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
+	"time"
 )
 
 var knownFieldTypes = map[FieldType]bool{
@@ -43,8 +45,8 @@ func TestProviderContract(t *testing.T) {
 					secrets[f.Key] = "s3cret"
 				}
 			}
-			if _, ok := Logo(info.ID); !ok {
-				t.Errorf("missing logos/%s.svg", info.ID)
+			if _, ok := Logo(info.ID); info.Sponsor && !ok {
+				t.Errorf("sponsor needs logos/%s.svg", info.ID)
 			}
 			p, err := Get(info.ID)
 			if err != nil {
@@ -52,6 +54,9 @@ func TestProviderContract(t *testing.T) {
 			}
 			if err := p.Validate(json.RawMessage(`{}`)); err == nil {
 				t.Error("Validate({}) must reject an empty config")
+			}
+			if tp, ok := p.(Targeter); ok {
+				checkTargeter(t, tp, exampleConfig(t, info.ID))
 			}
 			raw, _ := json.Marshal(secrets)
 			var red map[string]any
@@ -62,6 +67,41 @@ func TestProviderContract(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// exampleConfig is a valid config per provider, for capability checks.
+func exampleConfig(t *testing.T, id string) json.RawMessage {
+	cfg, ok := map[string]string{
+		"byteful": `{"public_key":"a","private_key":"b","proxy_types":["residential","mobile"]}`,
+	}[id]
+	if !ok {
+		t.Fatalf("add an exampleConfig case for %q", id)
+	}
+	return json.RawMessage(cfg)
+}
+
+// checkTargeter: declared keys are Rota's, a zero target changes nothing, and
+// Apply is deterministic.
+func checkTargeter(t *testing.T, tp Targeter, cfg json.RawMessage) {
+	tg, err := tp.Targeting(cfg)
+	if err != nil || tg == nil {
+		t.Fatalf("Targeting(example) = %v, %v", tg, err)
+	}
+	for _, k := range tg.Keys {
+		if !slices.Contains(TargetKeys, k) {
+			t.Errorf("key %q is not in TargetKeys", k)
+		}
+	}
+	u := Upstream{Address: "gw.example.com:8000", Username: "user", Password: "pass"}
+	if got, err := tg.Apply(u, Target{}); err != nil || got != u {
+		t.Errorf("Apply(zero target) = %+v, %v; want unchanged", got, err)
+	}
+	full := Target{Country: "us", City: "new_york", Session: "abc123", TTL: 30 * time.Minute}
+	a, errA := tg.Apply(u, full)
+	b, errB := tg.Apply(u, full)
+	if a != b || (errA == nil) != (errB == nil) {
+		t.Errorf("Apply is not deterministic: %+v / %+v", a, b)
 	}
 }
 

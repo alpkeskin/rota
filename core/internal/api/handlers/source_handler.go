@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/alpkeskin/rota/core/internal/models"
 	"github.com/alpkeskin/rota/core/internal/providers"
@@ -206,20 +208,12 @@ func (h *SourceHandler) EnrichGeo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"queued": count})
 }
 
-// checkExclusive refuses a config that claims something another source of the
-// same provider already owns (see providers.Exclusive). selfID is skipped so a
+// checkExclusive refuses a config that claims a gateway any other provider
+// source already imports (see providers.Exclusive). selfID is skipped so a
 // source can be saved again.
 func (h *SourceHandler) checkExclusive(ctx context.Context, provider string, cfg json.RawMessage, selfID int) error {
-	p, err := providers.Get(provider)
-	if err != nil {
-		return err
-	}
-	ex, ok := p.(providers.Exclusive)
-	if !ok {
-		return nil
-	}
-	key := ex.ExclusiveKey(cfg)
-	if key == "" {
+	keys := providers.ExclusiveKeysFor(provider, cfg)
+	if len(keys) == 0 {
 		return nil
 	}
 	sources, err := h.sourceRepo.List(ctx)
@@ -227,8 +221,14 @@ func (h *SourceHandler) checkExclusive(ctx context.Context, provider string, cfg
 		return err
 	}
 	for _, s := range sources {
-		if s.ID != selfID && s.Provider == provider && ex.ExclusiveKey(s.ProviderConfig) == key {
-			return fmt.Errorf("source %q already imports the same %s entry; edit that source instead", s.Name, key)
+		if s.ID == selfID || s.Provider == "" {
+			continue
+		}
+		for _, k := range providers.ExclusiveKeysFor(s.Provider, s.ProviderConfig) {
+			if slices.Contains(keys, k) {
+				addr, proto, _ := strings.Cut(k, "|")
+				return fmt.Errorf("gateway %s (%s) is already imported by source %q; edit that source instead", addr, proto, s.Name)
+			}
 		}
 	}
 	return nil
