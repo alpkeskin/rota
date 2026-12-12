@@ -207,12 +207,30 @@ type Targeter interface {
 rewrites only the username: base + `_c_<country>` + `_city_<city>` +
 `_s_<session>` + `_ttl_<n><m|h>` (TTL rounded up to whole minutes, shown as
 `h` when it divides evenly). Example: `alice` + {us, charlotte, abc, 30m} →
-`alice_c_us_city_charlotte_s_abc_ttl_30m`. Base = the stored username with
-only the known segments and their values removed (`_c_x`, `_city_x`, `_s_x`,
-`_ttl_x`); Byteful ids contain underscores (`1_oGDQZ`) and list output can
-carry undocumented segments (`_m_general`), which are kept in place. The
-builder records one real `residential/list` line per protocol as a test
-fixture before writing this function.
+`alice_c_us_city_charlotte_s_abc_ttl_30m`.
+
+Base username: the docs give no charset for proxy-user ids (10 to 32 chars,
+example list output starts `1_oGDQZ`), so underscores inside the id must
+survive. Parse the stored username **from the right**: repeatedly strip a
+trailing `_<key>_<value>` (or a bare `_smartpath`) while key is one the
+gateway documents (`c`, `state`, `city`, `zip`, `asn`, `s`, `ttl`, `m`) and
+the value matches that key's shape (`c`: two letters; `ttl`: `\d+[mhd]`;
+others: `[A-Za-z0-9]+`, `city`/`state` also `_`); what remains is the id.
+Rewritten keys (`c`, `city`, `s`, `ttl`) are replaced, every other segment
+(`_m_general`, a source-level `_state_x`) is kept in its original order, and
+targeted segments are inserted right after the id in the order
+`c, city, s, ttl` as in the docs' combined example. A target with a city but
+no country keeps the source's stored `_c_x` (city requires country on both
+sides). The builder records one real `residential/list` line per protocol
+(rotating, with and without `country_id`) as test fixtures before writing
+this function; the docs show no rotating or `list_format=http` example.
+
+City values: Byteful's `city_alias` format is undocumented (its only example
+is "City of Lights"); the docs use `_city_london` and require state aliases as
+lowercase with spaces as underscores. Rota's `[a-z0-9_]+` city value is sent
+as is. Before release, check one multi-word city (e.g. `new_york`,
+`los_angeles`) against a real account and record the result in
+`docs/providers.md`.
 
 ### 3. Custom gateway provider (`core/internal/providers/gateway.go`)
 
@@ -326,12 +344,15 @@ type Balancer interface {
 The dashboard renders by kind (money with its currency or as a plain number
 when unknown, bytes as GB/TB, dates as "expires 12 Jan"), never by key.
 
-**Byteful** meters: `credit` (money, `credit_balance` cents, currency "" until
-confirmed USD in the Byteful dashboard); `residential_bytes` and
+**Byteful** meters: `credit` (money, `credit_balance` cents; currency "": the
+schema says only "in cents", while store credit is sold in dollars and credit
+facilities report `usd`, so set `USD` only once a real account confirms it); `residential_bytes` and
 `mobile_bytes` (bytes, only for types in `active_service_types`; `Limit` from
 `/user/residential/summary` when available); `isp_expiry` and
 `datacenter_expiry` (date, earliest active `service_expiry_datetime`, only
-when the source's `proxy_types` include that type). Uses the existing `get`
+when the source's `proxy_types` include that type). The docs' example is
+`'2023-10-12 10:00:00'` with no zone: parse both that form and RFC 3339, and
+treat a zone-less value as UTC. Uses the existing `get`
 (429 backoff); it needs an object-returning variant since `get` returns
 `[]string` today.
 
