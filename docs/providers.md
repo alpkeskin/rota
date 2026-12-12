@@ -5,9 +5,23 @@ Rota can pull proxies straight from a provider's API. Each provider is a
 lines like any other proxy list. That covers dedupe, GeoIP, pool sync and
 cleanup.
 
-An integration is **one Go file and one SVG logo**. You don't write any
-dashboard code: the dashboard builds the source form from what your provider
-declares.
+An integration is **one Go file** (plus an SVG logo for sponsors). You don't
+write any dashboard code: the dashboard builds the source form, the
+Integrations page and the balance column from what your provider declares.
+
+### Go integration or Custom gateway?
+
+A rotating residential gateway that takes its targeting in the username,
+password or host already works with no code: users add it as a **Custom
+gateway** source and describe the syntax with templates, for example
+
+```text
+{username}[-country-{country}][-session-{session}][-sesstime-{ttl_minutes}]
+```
+
+Write a Go integration when you want more than that: importing proxy lists
+from your API, showing the account balance in Rota, or a source form where the
+user picks products instead of writing templates.
 
 ## 1. Implement `Provider`
 
@@ -75,10 +89,66 @@ func (a *acme) ExclusiveKeys(cfg json.RawMessage) []string {
 Rota refuses a source whose keys any other provider source already holds,
 whatever its provider.
 
-## 2. Add the logo
+### Optional capabilities
 
-Put it at `core/internal/providers/logos/<id>.svg`. It gets embedded in the
-binary and served at `/api/v1/providers/<id>/logo`.
+Each one is an interface; implement it and Rota picks it up. The dashboard
+shows a capability only when your provider has it (`capabilities` in
+`GET /api/v1/providers` is computed from these interfaces).
+
+**`Targeter`: residential targeting.** Clients ask for a target in Rota's own
+syntax (`alice-country-us-session-abc123-ttl-30m`). You say which of Rota's
+keys a source supports and how to write a target into the upstream
+credentials:
+
+```go
+func (a *acme) Targeting(cfg json.RawMessage) (*Targeting, error) {
+	return &Targeting{
+		Keys:   []string{KeyCountry, KeySession, KeyTTL}, // from TargetKeys
+		MaxTTL: 30 * time.Minute,
+		// Only the rotating gateway can be targeted, not static ISP lines.
+		Targetable: func(u Upstream) bool { return strings.HasPrefix(u.Address, "gw.acme.example:") },
+		Apply: func(u Upstream, t Target) (Upstream, error) {
+			if t.Country != "" {
+				u.Username += "-cc-" + t.Country
+			}
+			// ...session and ttl the same way
+			return u, nil
+		},
+	}, nil
+}
+```
+
+`Apply` must not change anything for a zero `Target`, and must give the same
+result for the same input (the contract test checks both). Rota only sends a
+request to a proxy whose rules support every key the client asked for; with
+none, the client gets a 502 naming the key. `byteful_target.go` is the
+reference: it rewrites `user_c_us_s_abc_ttl_30m`-style usernames, parsing the
+stored one from the right so extra segments survive.
+
+**`Balancer`: account balance.** Return what the account has left as meters:
+
+```go
+func (a *acme) Balance(ctx context.Context, cfg json.RawMessage) ([]Meter, error) {
+	credit := int64(1245) // minor units
+	return []Meter{{Key: "credit", Label: "Credit", Kind: MeterMoney, Value: &credit, Currency: "USD"}}, nil
+}
+```
+
+Kinds are `money` (minor units), `bytes`, `count` and `date` (plan expiry).
+Keys must stay stable: users attach low-balance alerts to them. Leave
+`Currency` empty unless your API states it. Rota reads balances every 15
+minutes, one source at a time; a failed read keeps the last good balance.
+`byteful_balance.go` is the reference.
+
+**`Previewer`.** Only for providers whose upstream comes from the config
+itself (the Custom gateway): it lets the source form preview a target before
+saving. List-based providers don't need it.
+
+## 2. Add the logo (sponsors)
+
+Sponsors need a logo; for everyone else it's optional. Put it at
+`core/internal/providers/logos/<id>.svg`. It gets embedded in the binary and
+served at `/api/v1/providers/<id>/logo`.
 
 - SVG only
 - ≤ 64 KB
@@ -89,8 +159,9 @@ binary and served at `/api/v1/providers/<id>/logo`.
 
 - **Contract test:** `TestProviderContract` (in `contract_test.go`) runs on
   every registered provider. It checks the ID, name, website, field keys and
-  types, the select options, that the logo exists, that `Validate("{}")`
-  fails, and that secrets get masked. Your provider is covered as soon as it
+  types, the select options, that a sponsor has a logo, that
+  `Validate("{}")` fails, that secrets get masked, and for a `Targeter` that
+  its keys are Rota's and `Apply` leaves a zero target alone. Your provider is covered as soon as it
   registers.
 - **Your own test:** add `<id>_test.go` that serves canned API responses from
   `httptest.NewServer` and checks `Fetch`. Cover paging, auth headers, error
@@ -107,7 +178,8 @@ cd core && go test ./internal/providers/
 Checklist:
 
 - [ ] `core/internal/providers/<id>.go` + `<id>_test.go`
-- [ ] `core/internal/providers/logos/<id>.svg`
+- [ ] `core/internal/providers/logos/<id>.svg` (sponsors)
+- [ ] an `exampleConfig` entry in `contract_test.go` if your provider is a `Targeter`
 - [ ] a row in the README **Integrations** table
 - [ ] `go vet ./... && go test ./...` green
 - [ ] no real credentials anywhere, tests included
