@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -21,6 +22,7 @@ import (
 type SourceHandler struct {
 	sourceRepo *repository.SourceRepository
 	sourceSvc  *services.SourceService
+	balanceSvc *services.BalanceService
 	logger     *logger.Logger
 }
 
@@ -187,6 +189,44 @@ func (h *SourceHandler) FetchNow(w http.ResponseWriter, r *http.Request) {
 		"source":   src,
 		"imported": count,
 	})
+}
+
+// SetBalanceService wires the balance refresh endpoint.
+func (h *SourceHandler) SetBalanceService(b *services.BalanceService) { h.balanceSvc = b }
+
+// RefreshBalance reads the source's provider balance now.
+//
+//	@Summary		Refresh a source's balance
+//	@Description	Reads the provider balance (credit, traffic left, plan expiry) now. A provider error is stored on the source as balance_error; the last good balance is kept.
+//	@Tags			sources
+//	@Produce		json
+//	@Param			id	path		int	true	"Source ID"
+//	@Success		200	{object}	models.ProxySource
+//	@Failure		400	"the provider doesn't report a balance"
+//	@Failure		404
+//	@Security		BearerAuth
+//	@Router			/sources/{id}/balance/refresh [post]
+func (h *SourceHandler) RefreshBalance(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
+		return
+	}
+	src, err := h.balanceSvc.RefreshNow(r.Context(), id)
+	switch {
+	case errors.Is(err, services.ErrSourceNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	case errors.Is(err, services.ErrNoBalance):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	case err != nil:
+		h.logger.Error("balance refresh failed", "source_id", id, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "balance refresh failed"})
+		return
+	}
+	redactSource(src)
+	writeJSON(w, http.StatusOK, src)
 }
 
 // EnrichGeo queues geo enrichment for all ungeotagged proxies. The geo

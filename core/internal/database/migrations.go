@@ -592,6 +592,20 @@ var migrations = []Migration{
 		Up:          `ALTER TABLE proxy_pools ADD COLUMN IF NOT EXISTS default_target JSONB;`,
 		Down:        `ALTER TABLE proxy_pools DROP COLUMN IF EXISTS default_target;`,
 	},
+	{
+		Version:     29,
+		Description: "Provider balance meters on proxy sources",
+		Up: `
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS balance JSONB;
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS balance_checked_at TIMESTAMPTZ;
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS balance_error TEXT;
+		`,
+		Down: `
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS balance_error;
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS balance_checked_at;
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS balance;
+		`,
+	},
 }
 
 // Migrate runs all pending migrations

@@ -172,9 +172,22 @@ func (b *byteful) Fetch(ctx context.Context, raw json.RawMessage) ([]string, err
 	return lines, nil
 }
 
-// get calls a list endpoint and returns its data array. A 429 is retried
-// with exponential backoff, as the API docs recommend.
+// get calls a list endpoint and returns its data array.
 func (b *byteful) get(ctx context.Context, c bytefulConfig, path string, q url.Values) ([]string, error) {
+	raw, err := b.getData(ctx, c, path, q)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("unexpected response: %w", err)
+	}
+	return out, nil
+}
+
+// getData calls an endpoint and returns its raw "data" field. A 429 is
+// retried with exponential backoff, as the API docs recommend.
+func (b *byteful) getData(ctx context.Context, c bytefulConfig, path string, q url.Values) (json.RawMessage, error) {
 	delay := b.backoff
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.baseURL+path+"?"+q.Encode(), nil)
@@ -206,9 +219,9 @@ func (b *byteful) get(ctx context.Context, c bytefulConfig, path string, q url.V
 		}
 
 		var out struct {
-			Data    []string `json:"data"`
-			Error   string   `json:"error"`
-			Message string   `json:"message"`
+			Data    json.RawMessage `json:"data"`
+			Error   string          `json:"error"`
+			Message string          `json:"message"`
 		}
 		jsonErr := json.Unmarshal(body, &out)
 		if resp.StatusCode != http.StatusOK {

@@ -102,7 +102,7 @@ func (h *ProviderHandler) Preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if missing := tg.Supports(target); len(missing) > 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "this config doesn't support: "+strings.Join(missing, ", ")})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "this config doesn't support: " + strings.Join(missing, ", ")})
 		return
 	}
 	up, err := pv.PreviewUpstream(req.Config)

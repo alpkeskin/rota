@@ -3,6 +3,8 @@ package models
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/alpkeskin/rota/core/internal/providers"
 )
 
 // ProxySource represents a remote URL that provides a list of proxies
@@ -23,8 +25,13 @@ type ProxySource struct {
 	LastError       *string         `json:"last_error,omitempty"`
 	CleanupEnabled  bool            `json:"cleanup_enabled"` // per-source opt-in soft cleanup
 	CleanupDays     int             `json:"cleanup_days"`    // delete proxies stale for this many days
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
+	// Balance is the provider's last good balance; BalanceError is set when
+	// the latest check failed (the old Balance is kept).
+	Balance          []providers.Meter `json:"balance,omitempty"`
+	BalanceCheckedAt *time.Time        `json:"balance_checked_at,omitempty"`
+	BalanceError     *string           `json:"balance_error,omitempty"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
 // CreateProxySourceRequest is the payload for creating a source

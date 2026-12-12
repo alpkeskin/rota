@@ -7,6 +7,7 @@ import (
 
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -26,7 +27,8 @@ const sourceColumns = `
 	enabled, interval_minutes,
 	last_fetched_at, last_count, last_total, last_error,
 	cleanup_enabled, cleanup_days,
-	created_at, updated_at
+	created_at, updated_at,
+	balance, balance_checked_at, balance_error
 `
 
 // scanSource scans a single row into ProxySource. row can be pgx.Row or pgx.Rows.
@@ -40,6 +42,7 @@ func scanSource(r rowScanner, s *models.ProxySource) error {
 		&s.IntervalMinutes, &s.LastFetchedAt, &s.LastCount, &s.LastTotal, &s.LastError,
 		&s.CleanupEnabled, &s.CleanupDays,
 		&s.CreatedAt, &s.UpdatedAt,
+		&s.Balance, &s.BalanceCheckedAt, &s.BalanceError,
 	)
 }
 
@@ -227,4 +230,19 @@ func (r *SourceRepository) GetDueForFetch(ctx context.Context) ([]models.ProxySo
 		sources = append(sources, s)
 	}
 	return sources, nil
+}
+
+// SetBalance records a balance check. A failed check keeps the last good
+// balance and only sets balance_error.
+func (r *SourceRepository) SetBalance(ctx context.Context, id int, meters []providers.Meter, checkErr error) error {
+	var err error
+	if checkErr != nil {
+		_, err = r.db.Pool.Exec(ctx, `UPDATE proxy_sources SET balance_error = $2, balance_checked_at = NOW() WHERE id = $1`, id, checkErr.Error())
+	} else {
+		_, err = r.db.Pool.Exec(ctx, `UPDATE proxy_sources SET balance = $2, balance_error = NULL, balance_checked_at = NOW() WHERE id = $1`, id, meters)
+	}
+	if err != nil {
+		return fmt.Errorf("set balance: %w", err)
+	}
+	return nil
 }

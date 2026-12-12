@@ -178,6 +178,9 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	)
 	documentationHandler := handlers.NewDocumentationHandler()
 	sourceHandler := handlers.NewSourceHandler(sourceRepo, sourceSvc, log)
+	// onRefreshed gets the low-balance alert check (source alert rules).
+	balanceSvc := services.NewBalanceService(sourceRepo, nil, log)
+	sourceHandler.SetBalanceService(balanceSvc)
 	poolHandler := handlers.NewPoolHandler(poolRepo, poolSvc, log)
 	var s *Server
 	userHandler := handlers.NewUserHandler(userRepo, poolRepo, log, func(username string) {
@@ -247,6 +250,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	s.cancelServices = cancelServices
 	geoSvc.StartAutoUpdate(svcCtx)
 	sourceSvc.Start(svcCtx)
+	balanceSvc.Start(svcCtx)
 	poolSvc.Start(svcCtx)
 	alertWatcher.Start(svcCtx)
 
@@ -373,6 +377,7 @@ func (s *Server) setupRoutes() {
 		r.Put("/sources/{id}", s.sourceHandler.Update)
 		r.Delete("/sources/{id}", s.sourceHandler.Delete)
 		r.Post("/sources/{id}/fetch", s.sourceHandler.FetchNow)
+		r.Post("/sources/{id}/balance/refresh", s.sourceHandler.RefreshBalance)
 		r.Post("/sources/enrich-geo", s.sourceHandler.EnrichGeo)
 
 		// Proxy Users (per-user pool authentication)
