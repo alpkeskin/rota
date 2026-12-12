@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -52,19 +51,6 @@ func GetOrCreateTransport(p *models.Proxy) (*http.Transport, error) {
 	}
 	actual, _ := transportCache.LoadOrStore(key, t)
 	return actual.(*http.Transport), nil
-}
-
-// InvalidateTransport removes any cached transport(s) for the given proxy,
-// regardless of credentials/version. Callers should invoke this when a proxy is
-// updated or deleted so the next request rebuilds with fresh settings.
-func InvalidateTransport(p *models.Proxy) {
-	prefix := p.Protocol + "://" + p.Address + "|"
-	transportCache.Range(func(k, _ any) bool {
-		if ks, ok := k.(string); ok && strings.HasPrefix(ks, prefix) {
-			transportCache.Delete(ks)
-		}
-		return true
-	})
 }
 
 // ClearTransportCache drops all cached transports.

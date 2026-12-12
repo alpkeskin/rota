@@ -17,6 +17,8 @@ type ProxyCleanupService struct {
 	settingsRepo *repository.SettingsRepository
 	log          *logger.Logger
 	interval     time.Duration
+	// OnDeleted runs after proxies were removed (drops cached transports).
+	OnDeleted func()
 }
 
 // NewProxyCleanupService creates a new ProxyCleanupService.
@@ -85,6 +87,9 @@ func (s *ProxyCleanupService) run(ctx context.Context) {
 	}
 	if deleted > 0 {
 		s.log.Info("proxy cleanup: removed dead proxies", "count", deleted)
+		if s.OnDeleted != nil {
+			s.OnDeleted()
+		}
 	}
 }
 

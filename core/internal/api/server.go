@@ -238,6 +238,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	// Alert watcher + proxy cleanup services
 	alertWatcher := services.NewAlertWatcher(poolRepo, log)
 	cleanupSvc := services.NewProxyCleanupService(proxyRepo, settingsRepo, log)
+	cleanupSvc.OnDeleted = proxy.ClearTransportCache
 
 	// Start background services under a cancellable context so they can be
 	// stopped on shutdown before the DB is closed (AUD-6). Their loops all

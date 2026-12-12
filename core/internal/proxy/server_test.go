@@ -11,38 +11,6 @@ import (
 	"github.com/alpkeskin/rota/core/pkg/logger"
 )
 
-// mockHandler is a minimal UpstreamProxyHandler replacement for router tests.
-type mockHandler struct {
-	httpCalled    bool
-	connectCalled bool
-}
-
-func (m *mockHandler) HandleHTTPRequest(w http.ResponseWriter, r *http.Request) {
-	m.httpCalled = true
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("proxied"))
-}
-
-func (m *mockHandler) HandleConnectRequest(w http.ResponseWriter, r *http.Request) {
-	m.connectCalled = true
-	w.WriteHeader(http.StatusOK)
-}
-
-func newTestRouter(auth *AuthMiddleware, rl *RateLimitMiddleware, log *logger.Logger) (*proxyRouter, *mockHandler) {
-	handler := &mockHandler{}
-
-	// We can't use a real UpstreamProxyHandler without DB, so we test the
-	// router dispatch + middleware logic using a real proxyRouter with
-	// a real AuthMiddleware/RateLimitMiddleware but test dispatch via
-	// integration with the full proxyRouter.
-
-	return &proxyRouter{
-		userAuthMw:  nil, // will be set per test
-		rateLimitMw: rl,
-		logger:      log,
-	}, handler
-}
-
 func TestProxyRouter_AuthReject(t *testing.T) {
 	log := logger.New("error")
 
