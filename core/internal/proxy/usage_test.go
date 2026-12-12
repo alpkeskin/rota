@@ -6,7 +6,7 @@ import (
 )
 
 // TestAggregateRecords verifies the batched stat aggregation reproduces the
-// sequential per-request semantics of updateProxyStats (AUD-17/AUD-38 + the
+// sequential per-request semantics of the old per-request stats update (AUD-17/AUD-38 + the
 // batching perf change): weighted avg sum, consecutive-failure reset on success,
 // and only trailing failures accumulating.
 func TestAggregateRecords(t *testing.T) {

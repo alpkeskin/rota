@@ -22,7 +22,7 @@ var transportCache sync.Map
 // so a credential change produces a different key (AUD-16).
 //
 // It deliberately does NOT include updated_at: that column is bumped on every
-// request (updateProxyStats sets updated_at=NOW()), which would rotate the key on
+// request (the stats flush sets updated_at=NOW()), which would rotate the key on
 // every 30s selector refresh — throwing away warm keep-alive connection pools and
 // leaking orphaned transports into the cache. Credential rotation is instead
 // handled by the explicit ClearTransportCache() wired into proxy Update/Delete.

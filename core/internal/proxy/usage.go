@@ -151,7 +151,7 @@ func (t *UsageTracker) batchWriter() {
 }
 
 // proxyAgg accumulates a flush window's deltas for one proxy, preserving the
-// sequential consecutive-failure semantics of updateProxyStats.
+// sequential consecutive-failure semantics of a per-request update.
 type proxyAgg struct {
 	reqDelta       int
 	succDelta      int
@@ -196,7 +196,7 @@ func aggregateRecords(batch []RequestRecord) (order []int, aggs map[int]*proxyAg
 }
 
 // updateStatsBatchSQL folds a flush window's per-proxy deltas into a single row
-// update. It reproduces updateProxyStats/AUD-17/AUD-38 semantics:
+// update. It reproduces the per-request AUD-17/AUD-38 semantics:
 //   - avg weighted by successful_requests (batched sum == sequential result),
 //   - a success anywhere in the window resets the consecutive-failure count,
 //   - only trailing failures accumulate, marking 'failed' at >= 3.
