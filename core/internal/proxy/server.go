@@ -65,6 +65,7 @@ func writeHTTPResponse(w http.ResponseWriter, resp *http.Response) {
 			w.Header().Add(k, v)
 		}
 	}
+	w.Header().Set("Proxy-Status", "rota") // made by the proxy port, not a site (RFC 9209)
 	w.WriteHeader(resp.StatusCode)
 	if resp.Body != nil {
 		io.Copy(w, resp.Body) //nolint:errcheck

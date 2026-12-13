@@ -31,6 +31,7 @@ func NewHandler(d Deps) http.Handler {
 	schemas := sdk.NewSchemaCache()
 	mcpHandler := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		s := sdk.NewServer(&sdk.Implementation{Name: "rota", Version: version.Version}, &sdk.ServerOptions{SchemaCache: schemas})
+		addFetchURL(s, d)
 		addGetProxy(s, d, r)
 		return s
 	}, &sdk.StreamableHTTPOptions{Stateless: true})

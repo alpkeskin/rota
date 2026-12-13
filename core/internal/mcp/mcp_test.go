@@ -122,7 +122,7 @@ func TestMCPAuth(t *testing.T) {
 	for _, tl := range tools.Tools {
 		names = append(names, tl.Name)
 	}
-	if strings.Join(names, ",") != "get_proxy" {
+	if strings.Join(names, ",") != "fetch_url,get_proxy" && strings.Join(names, ",") != "get_proxy,fetch_url" {
 		t.Errorf("tools = %v", names)
 	}
 	connect(t, srv.URL, "alice", "p@ss:1")

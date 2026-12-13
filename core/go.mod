@@ -3,6 +3,7 @@ module github.com/alpkeskin/rota/core
 go 1.25.3
 
 require (
+	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
 	github.com/MarceloPetrucio/go-scalar-api-reference v0.0.0-20240521013641-ce5d2efe0e06
 	github.com/gammazero/workerpool v1.1.3
 	github.com/go-chi/chi/v5 v5.3.1
@@ -22,6 +23,7 @@ require (
 )
 
 require (
+	github.com/JohannesKaufmann/dom v0.3.1 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/oschwald/maxminddb-golang v1.13.0 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect

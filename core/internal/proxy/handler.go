@@ -98,7 +98,7 @@ func (h *UpstreamProxyHandler) HandleHTTPRequest(w http.ResponseWriter, r *http.
 		}
 		if err != nil {
 			h.logger.Error("pool-chain request failed", "request_id", requestID, "error", err)
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			proxyError(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		copyResponse(w, resp)
@@ -120,7 +120,7 @@ func (h *UpstreamProxyHandler) HandleHTTPRequest(w http.ResponseWriter, r *http.
 			"error", err,
 			"duration_ms", duration,
 		)
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		proxyError(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 
@@ -164,7 +164,7 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 			"host", host,
 			"error", err,
 		)
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		proxyError(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer upstreamConn.Close()
@@ -173,7 +173,7 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		h.logger.Error("ResponseWriter does not support Hijack")
-		http.Error(w, "hijack not supported", http.StatusInternalServerError)
+		proxyError(w, "hijack not supported", http.StatusInternalServerError)
 		return
 	}
 
@@ -241,9 +241,16 @@ var hopHeaders = map[string]struct{}{
 }
 
 // copyResponse writes an *http.Response to an http.ResponseWriter.
+// proxyError answers with an error the proxy port made itself, marked with
+// Proxy-Status (RFC 9209) so clients can tell it from a site's own error.
+func proxyError(w http.ResponseWriter, msg string, code int) {
+	w.Header().Set("Proxy-Status", "rota")
+	http.Error(w, msg, code)
+}
+
 func copyResponse(w http.ResponseWriter, resp *http.Response) {
 	if resp == nil {
-		http.Error(w, "empty upstream response", http.StatusBadGateway)
+		proxyError(w, "empty upstream response", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
