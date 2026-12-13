@@ -83,3 +83,19 @@ jobs:
       - name: Build
         working-directory: dashboard
         run: pnpm build
+
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Syntax only: the examples need a running Rota to do anything.
+      - run: bash -n examples/*.sh
+      - run: python -m py_compile examples/*.py
+      - run: for f in examples/*.mjs; do node --check "$f"; done
+      - run: for f in examples/mcp/*.json; do python -m json.tool "$f" > /dev/null; done
