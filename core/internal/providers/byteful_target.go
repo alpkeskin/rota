@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -109,6 +110,10 @@ func bytefulApply(u Upstream, t Target) (Upstream, error) {
 	// Targeted keys keep their stored value unless t sets them.
 	var rest []bytefulSeg
 	for _, s := range segs {
+		// A new country drops the stored place inside the old one.
+		if t.Country != "" && slices.Contains([]string{"city", "state", "zip", "asn"}, s.key) {
+			continue
+		}
 		if v, targeted := set[s.key]; targeted || s.key == "ttl" {
 			if v == "" {
 				set[s.key] = s.val

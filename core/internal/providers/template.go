@@ -94,6 +94,20 @@ func parseTemplate(s string) (*tmpl, error) {
 	}
 	flushLit()
 	t.pieces = append(t.pieces, cur)
+	// An optional segment renders only when all its values are set, so two
+	// target keys in one segment would drop a key the client asked for
+	// (country without city, session without ttl).
+	for _, p := range t.pieces {
+		var keys []string
+		for _, it := range p.items {
+			if k := placeholderKey(it.ph); p.optional && k != "" && !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) > 1 {
+			return nil, fmt.Errorf("template %q: put %s in separate [ ] segments", s, strings.Join(keys, " and "))
+		}
+	}
 	return t, nil
 }
 

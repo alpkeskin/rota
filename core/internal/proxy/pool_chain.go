@@ -257,7 +257,11 @@ func (c *PoolChain) SendWithRetry(
 			}
 			lastErr = fmt.Errorf("proxy %s attempt %d: %w", selectedProxy.Address, attempt+1, err)
 			log.Warn("pool chain: proxy failed", "proxy", selectedProxy.Address, "err", err)
-			c.markFailed(selIdx, selectedProxy.ID)
+			// A provider refusing one target (a city it can't serve) says
+			// nothing about the gateway, so only untargeted failures evict it.
+			if !pk.targeted {
+				c.markFailed(selIdx, selectedProxy.ID)
+			}
 			continue
 		}
 
@@ -305,7 +309,11 @@ func (c *PoolChain) ConnectWithRetry(
 		if err != nil {
 			lastErr = fmt.Errorf("CONNECT proxy %s attempt %d: %w", selectedProxy.Address, attempt+1, err)
 			log.Warn("pool chain CONNECT: failed", "proxy", selectedProxy.Address, "err", err)
-			c.markFailed(selIdx, selectedProxy.ID)
+			// A provider refusing one target (a city it can't serve) says
+			// nothing about the gateway, so only untargeted failures evict it.
+			if !pk.targeted {
+				c.markFailed(selIdx, selectedProxy.ID)
+			}
 			continue
 		}
 

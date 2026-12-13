@@ -38,6 +38,8 @@ func TestBytefulApply(t *testing.T) {
 		{"alice", Target{Session: "a", TTL: 90 * time.Minute}, "alice_s_a_ttl_90m"},
 		{"alice", Target{Session: "a", TTL: 61 * time.Second}, "alice_s_a_ttl_2m"},
 		{"u_c_us_city_new_york", Target{Session: "z"}, "u_c_us_city_new_york_s_z"},
+		{"1_oGDQZ_c_gb_city_norwich_m_general", Target{Country: "us"}, "1_oGDQZ_c_us_m_general"},
+		{"u_c_us_state_texas_zip_73301_asn_7922_m_general", Target{Country: "de"}, "u_c_de_m_general"},
 	} {
 		in := Upstream{Address: "residential.byteful.com:8765", Username: tc.user, Password: "p"}
 		got, err := tg.Apply(in, tc.t)

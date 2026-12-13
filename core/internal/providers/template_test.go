@@ -32,7 +32,15 @@ func TestTemplate(t *testing.T) {
 	if got := tp.Required(); !slices.Equal(got, []string{"username", "password"}) {
 		t.Errorf("Required = %v", got)
 	}
-	for _, bad := range []string{"{nope}", "{username", "[a", "a]", "[a[b]]", "[{country}"} {
+	for _, ok := range []string{"[{country}.{COUNTRY}]", "[{username}-s-{session}]", "[-t-{ttl_minutes}-{ttl_seconds}]"} {
+		if _, err := parseTemplate(ok); err != nil {
+			t.Errorf("parseTemplate(%q): %v", ok, err)
+		}
+	}
+	// Mixed target keys in one optional segment would drop a key the client
+	// set (country without city, session without ttl), so they are refused.
+	for _, bad := range []string{"{nope}", "{username", "[a", "a]", "[a[b]]", "[{country}",
+		"[-c-{country}-city-{city}]", "{username}[-session-{session}-sesstime-{ttl_minutes}]"} {
 		if _, err := parseTemplate(bad); err == nil {
 			t.Errorf("parseTemplate(%q) must fail", bad)
 		}

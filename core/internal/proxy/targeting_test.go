@@ -78,6 +78,10 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 		f.auths = append(f.auths, string(raw))
 		f.mu.Unlock()
 		if r.Method == http.MethodConnect {
+			if strings.Contains(string(raw), "|nowhere|") { // a target the provider can't serve
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			conn, buf, _ := w.(http.Hijacker).Hijack()
 			buf.WriteString("HTTP/1.1 200 Connection established\r\n\r\n")
 			buf.Flush()
@@ -315,4 +319,22 @@ func TestTargetingConnect(t *testing.T) {
 	if got := up.seen(); len(got) != 1 || got[0] != "u|jp|k:pw" {
 		t.Errorf("CONNECT auth = %v", got)
 	}
+}
+
+func TestRejectedTargetKeepsGatewayForOtherTraffic(t *testing.T) {
+	e := newTargetEnv(t)
+	up := newFakeUpstream(t)
+	c := e.chain(e.pool(nil, e.proxy(up.addr(), e.source("zz-a", `{}`))))
+	rs := &models.RotationSettings{Timeout: 5}
+	bad := context.WithValue(context.Background(), TargetContextKey, providers.Target{Country: "nowhere"})
+	for i := 0; i < chainFailureThreshold+1; i++ {
+		if _, _, err := c.ConnectWithRetry("example.test:443", bad, rs, logger.New("error")); err == nil {
+			t.Fatal("the upstream rejects this target")
+		}
+	}
+	conn, _, err := c.ConnectWithRetry("example.test:443", context.Background(), rs, logger.New("error"))
+	if err != nil {
+		t.Fatalf("untargeted CONNECT after rejected targets: %v", err)
+	}
+	conn.Close()
 }

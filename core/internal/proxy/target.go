@@ -27,7 +27,9 @@ func EffectiveTarget(def *models.PoolTarget, client providers.Target, userID, po
 	}
 	if t.Session == "" && def.StickyMinutes > 0 {
 		window := now.Unix() / int64(def.StickyMinutes*60)
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%d", userID, poolID, window)))
+		// The location is part of the key: a session pins an exit, so another
+		// country or city must not reuse it.
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%d|%s|%s", userID, poolID, window, t.Country, t.City)))
 		t.Session = hex.EncodeToString(sum[:])[:16]
 		t.TTL = time.Duration(def.StickyMinutes) * time.Minute
 	}
