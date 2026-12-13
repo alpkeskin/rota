@@ -20,15 +20,35 @@
 </p>
 
 
+## 🎯 Overview
+
+**Rota** is a self-hosted proxy rotation platform for scrapers and AI agents that need many IPs from many providers. Point your client at one address; Rota spreads the traffic over proxies imported from provider accounts or plain lists, with health checks, pools, per-user routing and a real-time dashboard on PostgreSQL (TimescaleDB optional). One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
+
+**Rotate.** Every request can leave from a different proxy:
+
+```bash
+curl -x http://alice:secret@localhost:8000 https://api.ipify.org
+```
+
+**Target.** Ask a residential gateway for a country or a sticky IP, in the username ([more](#residential-targeting)):
+
+```bash
+curl -x http://alice-country-us-session-abc-ttl-30m:secret@localhost:8000 https://api.ipify.org
+```
+
+**Give it to an agent.** Turn on MCP access for a user and add Rota to Claude Code, Cursor or any MCP client ([more](#-ai-agents-mcp)):
+
+```bash
+claude mcp add --transport http rota http://localhost/mcp \
+  --header "Authorization: Basic $(printf '%s' 'alice:secret' | base64)"
+```
+
+More languages and tools: [Use it from your code](#-use-it-from-your-code).
+
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="static/dashboard-light.png">
   <img src="static/dashboard.png" alt="Rota dashboard — overview page">
 </picture>
-
-
-## 🎯 Overview
-
-**Rota** is a self-hosted proxy rotation platform: a Go proxy server that rotates thousands of upstream proxies with health checks, pools and per-user routing, proxies imported from provider accounts or plain lists, plus a real-time dashboard on PostgreSQL (TimescaleDB optional). One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
 
 ## 💎 Sponsors
 
@@ -90,6 +110,7 @@
 - `http://user:pass@host:8000` — each user gets a main pool + ordered fallbacks
 - Automatic failover across the chain, fresh proxy on every retry
 - Per-user `requests_per_minute` cap and working-proxy export API
+- Residential targeting in the username (`-country-us-session-abc`) and an [MCP endpoint](#-ai-agents-mcp) for AI agents
 - All requests, success rates and response times tracked per proxy
 
 </td>
@@ -530,7 +551,7 @@ Threshold: 9
 1. Create pools for each location/use-case
 2. Go to **Users**, click **Add user**
 3. Set a main pool and optional fallback pools (in priority order)
-4. Configure max retries across the chain and an optional `requests_per_minute` cap
+4. Configure max retries across the chain and an optional `requests_per_minute` cap: past it, the proxy answers `429` with `Retry-After` until the last minute has room again (targets of one user share the cap)
 
 Users connect as:
 ```
@@ -582,9 +603,11 @@ curl -x http://scraper-01-country-us-session-abc123-ttl-30m:pass@localhost:8000 
 - Rota only sends a targeted request to proxies whose provider supports every
   key asked for. Plain list proxies are never used for it.
 - **Pool defaults:** a pool's **Residential targeting** section sets a default
-  country, city or sticky session for everyone who uses it. Keys in the
-  username win, one by one. Sticky pools give each user their own session,
-  kept for the chosen minutes. Changes reach connected users within a minute.
+  country, city or sticky session for everyone who uses it. A country in the
+  username replaces the pool's country and city together; a session in the
+  username replaces the pool's sticky session. Sticky pools give each user
+  their own session, kept for the chosen minutes. Changes reach connected
+  users within a minute.
 
 | Response | When |
 |---|---|
@@ -608,6 +631,46 @@ request doesn't set them.
 The form previews the result for a sample request while you type. The
 placeholders a template uses are the keys that gateway supports.
 
+## 💻 Use it from your code
+
+Rota is a plain HTTP proxy, so anything that takes a proxy URL works. The [`examples/`](examples/) folder has one runnable file per tool, each showing rotation, a country and a sticky session:
+
+| File | Tool |
+|---|---|
+| [`curl.sh`](examples/curl.sh) | curl |
+| [`python_httpx.py`](examples/python_httpx.py) | Python httpx |
+| [`node_fetch.mjs`](examples/node_fetch.mjs) | Node fetch with undici `ProxyAgent` |
+| [`playwright.py`](examples/playwright.py) | Playwright, a real browser for sites that need JavaScript |
+| [`scrapy_spider.py`](examples/scrapy_spider.py) | Scrapy, a proxy per request |
+
+Set `ROTA_USER`, `ROTA_PASS` and optionally `ROTA_PROXY` (default `localhost:8000`), then run the file. Install commands and pinned versions are in [`examples/README.md`](examples/README.md). Put passwords with `@` or `:` through URL encoding (`p%40ss`) when they go into a proxy URL.
+
+## 🤖 AI agents (MCP)
+
+Rota serves the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp`, so an AI agent can fetch pages and get proxies through your pools with a proxy user's own credentials.
+
+1. Go to **Users**, edit the user and turn on **MCP access** (off by default).
+2. Add Rota to the agent with the user's credentials as a Basic `Authorization` header. `printf '%s' 'alice:secret' | base64` gives the value after `Basic `.
+
+```bash
+# Claude Code
+claude mcp add --transport http rota https://rota.example.com/mcp \
+  --header "Authorization: Basic $(printf '%s' 'alice:secret' | base64)"
+```
+
+Clients that take a URL and headers (Cursor and others) use [`examples/mcp/cursor.json`](examples/mcp/cursor.json). Clients that only start local programs (Claude Desktop) go through [`mcp-remote`](https://www.npmjs.com/package/mcp-remote): [`examples/mcp/claude_desktop.json`](examples/mcp/claude_desktop.json).
+
+| Tool | What it does | Arguments |
+|---|---|---|
+| `fetch_url` | Fetches a page through the user's pools and returns it as text: HTML becomes Markdown, JSON and text come back as they are. The first line gives the final URL, status and content type. | `url`, optional `country`, `city`, `session`, `ttl`, `format` (`markdown` or `raw`), `method` (`GET` or `HEAD`), `headers` |
+| `get_proxy` | Returns a proxy URL, plus server, username and password, for the agent's own browser or HTTP client. | optional `country`, `city`, `session`, `ttl` |
+
+- `fetch_url` stops at 30 seconds, 5 MiB (the rest is cut, with a note) and 5 redirects, and it does not run JavaScript; for such pages the agent uses `get_proxy` with a browser.
+- Both tools go through the proxy port as the signed-in user, so the user's pools, targeting, `requests_per_minute` and the per-IP rate limit apply. A refusal comes back as a tool error with Rota's own message, e.g. `no proxy in your pools supports: city`. A site's own `404` or `500` is a normal result.
+- `get_proxy` answers with the host the agent reached `/mcp` on and `PROXY_PORT`. When agents reach the proxy port at another address, set `ROTA_PUBLIC_PROXY_ADDR=host:port`.
+- Wrong credentials get `401`. Failed sign-ins count per IP like dashboard logins (`AUTH_IP_*`), but separately, so they never lock the admin login.
+- Rota never connects to the target itself; every fetch leaves through an upstream proxy. A proxy that points at a host inside your network (a list entry or a Custom gateway) can still reach it, as it can from the proxy port.
+
 ---
 
 ## 🔐 API Authentication
@@ -627,6 +690,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost/api/v1/proxies
 Public endpoints (no token required):
 - `GET /health`
 - `POST /api/v1/auth/login`
+- `/mcp`, signed in with a proxy user's credentials instead (see [AI agents (MCP)](#-ai-agents-mcp))
 
 ### Brute-Force Protection
 
