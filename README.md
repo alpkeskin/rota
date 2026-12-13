@@ -393,21 +393,47 @@ them masked, and leaving them empty on edit keeps the stored ones.
 
 | Provider | Proxy types | Notes |
 |---|---|---|
-| [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | ISP, datacenter, residential | See below. Code ROTA10: 10% off residential |
+| [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | ISP, datacenter, residential, mobile | Targeting and balance. See below. Code ROTA10: 10% off residential |
+| Custom gateway | Any provider's residential gateway | Targeting through templates, no code. See [Residential targeting](#residential-targeting) |
 
 **Byteful**
 
 - Keys: create an API key pair under **Developer → API keys**.
 - **ISP / Datacenter:** every proxy on your account is imported with its own
   IP.
-- **Residential:** one rotating gateway entry on `residential.byteful.com`
-  (host and port come from the API). Byteful picks a new exit IP per request,
-  optionally limited to one country. The gateway is a hostname, so GeoIP gives
-  it no country: add it to pools by hand or by tag. Only one residential source
-  per protocol is allowed.
+- **Residential / Mobile:** one rotating gateway entry each, on
+  `residential.byteful.com` and `mobile.byteful.com` (host and port come from
+  the API). Byteful picks a new exit IP per request, optionally limited to one
+  country. Clients can ask for a country, city or sticky session per request
+  (see [Residential targeting](#residential-targeting)). The gateways are
+  hostnames, so GeoIP gives them no country: add them to pools by hand or by
+  tag.
+- **Balance:** the source row shows credit, residential and mobile traffic left
+  and ISP/datacenter plan expiry, read every 15 minutes (**⌄ → Refresh
+  balance** reads it now). The credit is shown without a currency, because the
+  Byteful API does not name one.
 
-**Are you a proxy provider?** An integration is one Go file and one SVG logo,
-with no dashboard code. See [docs/providers.md](docs/providers.md) and open a
+Each gateway address belongs to one source: adding a second source for the
+same gateway, from any provider, is refused with the name of the source that
+holds it.
+
+**Low-balance alerts.** For providers that report a balance, **⌄ → Balance
+alerts…** sets a threshold per figure (credit, GB left, days to plan expiry)
+and a webhook, the same as pool alerts: Slack-style JSON, or Telegram's
+`sendMessage` URL for a generated text. A failed balance check never fires an
+alert.
+
+Every provider is listed on the **Integrations** page, with what it supports
+and how many sources use it. **Connect** opens **Add source** with the
+provider chosen.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="static/integrations-page-dark.png">
+  <img src="static/integrations-page.png" alt="Integrations page: Byteful (sponsor, targeting and balance, connected to one source) and Custom gateway (targeting), each with a Connect button" width="720">
+</picture>
+
+**Are you a proxy provider?** An integration is one Go file (plus an SVG logo
+for sponsors), with no dashboard code. See [docs/providers.md](docs/providers.md) and open a
 PR.
 
 ### Geo Distribution & Pools
@@ -531,6 +557,56 @@ curl "http://localhost/api/v1/proxy-users/export-working-proxies?username=myuser
 ```
 
 Asking for a pool that is not assigned to the user returns `403`. The dashboard builds this link for you from the row menu (**Users → ⌄ → Export link**). The password travels in the query string, so keep such links private.
+
+### Residential targeting
+
+A proxy user can ask a residential gateway for a location or a sticky session
+by adding Rota's keys to its username. The same syntax works for every
+provider; Rota rewrites it into the provider's own format.
+
+```bash
+# US exit, same IP for 30 minutes
+curl -x http://scraper-01-country-us-session-abc123-ttl-30m:pass@localhost:8000 https://api.ipify.org
+```
+
+| Key | Value | Example |
+|---|---|---|
+| `country` | two-letter country code | `-country-de` |
+| `city` | `a-z`, `0-9` and `_`; needs `country` | `-country-us-city-new_york` |
+| `session` | 1 to 64 letters or digits; the same value keeps the same exit | `-session-abc123` |
+| `ttl` | how long the session lasts, `30m` or `2h`; needs `session` | `-ttl-30m` |
+
+- Keys can come in any order after the username. New proxy-user names can't
+  contain `-country-`, `-city-`, `-session-` or `-ttl-`; users that existed
+  before keep working, but can't use targeting.
+- Rota only sends a targeted request to proxies whose provider supports every
+  key asked for. Plain list proxies are never used for it.
+- **Pool defaults:** a pool's **Residential targeting** section sets a default
+  country, city or sticky session for everyone who uses it. Keys in the
+  username win, one by one. Sticky pools give each user their own session,
+  kept for the chosen minutes. Changes reach connected users within a minute.
+
+| Response | When |
+|---|---|
+| `400` | the target is malformed, e.g. `-country-usa` or `-city-` without a country |
+| `407` | the username or password is wrong |
+| `502` | no proxy in the user's pools supports it, e.g. `no proxy in your pools supports: city` |
+
+**Custom gateway.** Any provider's rotating gateway works without code: add a
+source of type **Custom gateway** with the gateway address and credentials, and
+describe how the provider reads a target. Parts in `[ ]` are left out when the
+request doesn't set them.
+
+```text
+# Targeting in the username
+{username}[-country-{country}][-city-{city}][-session-{session}][-sesstime-{ttl_minutes}]
+
+# Targeting in the password
+{password}[_country-{country}][_session-{session}][_lifetime-{ttl_minutes}m]
+```
+
+The form previews the result for a sample request while you type. The
+placeholders a template uses are the keys that gateway supports.
 
 ---
 
