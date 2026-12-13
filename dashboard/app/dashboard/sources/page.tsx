@@ -35,6 +35,8 @@ import { StatStrip } from "@/components/stat-strip"
 import { ErrorStatus, OkStatus, PendingStatus, RunningStatus, Tag } from "@/components/status"
 import { count, formatDateTime, humanizeMinutes, relative } from "@/lib/format"
 import { useUrlState } from "@/hooks/use-url-state"
+import { MeterCell } from "@/components/meter"
+import { SourceAlertsDialog } from "@/components/source-alerts-dialog"
 
 const PROTOCOLS = ["http", "https", "socks4", "socks4a", "socks5"] as const
 const DEFAULT_FORM: CreateSourceRequest = {
@@ -76,6 +78,9 @@ function SourcesView() {
   const providerProtocol = provider?.fields.some((f) => f.key === "protocol") ?? false
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ProxySource | null>(null)
+  const [alertsFor, setAlertsFor] = useState<ProxySource | null>(null)
+  const [refreshingId, setRefreshingId] = useState<number | null>(null)
+  const hasBalance = (s: ProxySource) => !!providers.find((p) => p.id === s.provider)?.capabilities.includes("balance")
 
   const load = useCallback(async () => {
     try {
@@ -198,6 +203,20 @@ function SourcesView() {
     }
   }
 
+  const handleRefreshBalance = async (s: ProxySource) => {
+    setRefreshingId(s.id)
+    try {
+      const updated = await api.refreshSourceBalance(s.id)
+      if (updated.balance_error) toast.error(`Balance check failed: ${updated.balance_error}`)
+      else toast.success(`${s.name} balance updated`)
+      load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Balance check failed")
+    } finally {
+      setRefreshingId(null)
+    }
+  }
+
   const handleEnrichGeo = async () => {
     setEnriching(true)
     try {
@@ -221,6 +240,11 @@ function SourcesView() {
 
   const enabled = sources.filter((s) => s.enabled).length
   const withErrors = sources.filter((s) => s.last_error).length
+  const showBalance = sources.some(hasBalance)
+  const errorLines = sources.flatMap((s) => [
+    ...(s.last_error ? [{ key: `${s.id}-fetch`, name: s.name, what: "Fetch", text: s.last_error }] : []),
+    ...(s.balance_error ? [{ key: `${s.id}-balance`, name: s.name, what: "Balance check", text: s.balance_error }] : []),
+  ])
   const imported = sources.reduce((s, x) => s + x.last_count, 0)
   const returned = sources.reduce((s, x) => s + x.last_total, 0)
 
@@ -268,6 +292,7 @@ function SourcesView() {
                 <TableHead className="text-right" title="Lines returned by the source on the last fetch">Lines</TableHead>
                 <TableHead className="text-right" title="Proxies created on the last fetch">New</TableHead>
                 <TableHead>Result</TableHead>
+                {showBalance && <TableHead title="Provider balance from the last check">Balance</TableHead>}
                 <TableHead title="Delete proxies missing from this source for this many days">Cleanup</TableHead>
                 <TableHead>Enabled</TableHead>
                 <TableHead className="w-8" />
@@ -300,6 +325,11 @@ function SourcesView() {
                       <PendingStatus>Not fetched</PendingStatus>
                     )}
                   </TableCell>
+                  {showBalance && (
+                    <TableCell>
+                      {refreshingId === s.id ? <RunningStatus>Checking</RunningStatus> : <MeterCell source={s} hasBalance={hasBalance(s)} />}
+                    </TableCell>
+                  )}
                   <TableCell className="text-muted-foreground">{s.cleanup_enabled ? `after ${s.cleanup_days}d` : "—"}</TableCell>
                   <TableCell>
                     <Switch checked={s.enabled} onCheckedChange={() => toggleEnabled(s)} aria-label={`${s.name} enabled`} />
@@ -314,6 +344,13 @@ function SourcesView() {
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem onClick={() => handleFetch(s.id)} disabled={fetchingId === s.id}>Fetch now</DropdownMenuItem>
                         <DropdownMenuItem onClick={() => openEdit(s)}>Edit</DropdownMenuItem>
+                        {hasBalance(s) && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem onClick={() => handleRefreshBalance(s)} disabled={refreshingId === s.id}>Refresh balance</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => setAlertsFor(s)}>Balance alerts…</DropdownMenuItem>
+                          </>
+                        )}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem variant="destructive" onClick={() => setDeleteTarget(s)}>Delete</DropdownMenuItem>
                       </DropdownMenuContent>
@@ -324,17 +361,16 @@ function SourcesView() {
             </TableBody>
           </Table>
         )}
-        {withErrors > 0 && (
+        {errorLines.length > 0 && (
           <div className="mt-6 space-y-1">
             <p className="label">Last errors</p>
-            {sources
-              .filter((s) => s.last_error)
-              .map((s) => (
-                <p key={s.id} className="text-muted-foreground">
-                  <span className="text-foreground font-medium">{s.name}</span>
-                  <span className="ml-2 font-mono">{s.last_error}</span>
-                </p>
-              ))}
+            {errorLines.map((e) => (
+              <p key={e.key} className="text-muted-foreground">
+                <span className="text-foreground font-medium">{e.name}</span>
+                <span className="ml-2">{e.what}:</span>
+                <span className="ml-2 font-mono">{e.text}</span>
+              </p>
+            ))}
           </div>
         )}
       </Content>
@@ -390,11 +426,11 @@ function SourcesView() {
                       <p className="text-muted-foreground">{provider.description}</p>
                       {provider.promo && <p className="text-muted-foreground">{provider.promo}</p>}
                       <a href={provider.website} target="_blank" rel="noopener noreferrer" className="font-medium underline-offset-4 hover:underline">
-                        Get a {provider.name} account
+                        {provider.sponsor ? `Get a ${provider.name} account` : "Setup guide"}
                       </a>
                     </div>
                   </div>
-                  <ProviderFields fields={provider.fields} value={config} onChange={setConfig} editing={!!editSource} />
+                  <ProviderFields fields={provider.fields} value={config} onChange={setConfig} editing={!!editSource} previewId={provider.capabilities.includes("preview") ? provider.id : undefined} />
                 </>
               )
             ) : (
@@ -460,6 +496,8 @@ function SourcesView() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <SourceAlertsDialog source={alertsFor} onOpenChange={(o) => !o && setAlertsFor(null)} />
 
       <AlertDialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
         <AlertDialogContent>

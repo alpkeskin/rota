@@ -1,6 +1,8 @@
 "use client"
 
-import type { ProviderConfig, ProviderField } from "@/lib/types"
+import { useEffect, useState } from "react"
+import { api } from "@/lib/api"
+import type { ProviderConfig, ProviderField, TargetPreview } from "@/lib/types"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -30,10 +32,12 @@ interface Props {
   onChange: (next: ProviderConfig) => void
   /** Editing an existing source: secrets come back masked; empty keeps the stored value. */
   editing: boolean
+  /** Provider id, when the provider has the "preview" capability. */
+  previewId?: string
 }
 
 /** Renders a provider's config form from the schema the backend declares. */
-export function ProviderFields({ fields, value, onChange, editing }: Props) {
+export function ProviderFields({ fields, value, onChange, editing, previewId }: Props) {
   const set = (key: string, v: unknown) => onChange({ ...value, [key]: v })
 
   return (
@@ -126,6 +130,51 @@ export function ProviderFields({ fields, value, onChange, editing }: Props) {
           </div>
         )
       })}
+      {previewId && <TargetPreviewBlock providerId={previewId} config={value} />}
     </>
+  )
+}
+
+const SAMPLE_TARGET = "country-us-session-abc123-ttl-30m"
+
+/** What the provider would dial for a sample client target, refreshed as the templates change. */
+function TargetPreviewBlock({ providerId, config }: { providerId: string; config: ProviderConfig }) {
+  const [result, setResult] = useState<{ preview?: TargetPreview; error?: string } | null>(null)
+
+  useEffect(() => {
+    let current = true
+    const t = setTimeout(() => {
+      api
+        .previewProviderTarget(providerId, config, SAMPLE_TARGET)
+        .then((preview) => current && setResult({ preview }))
+        .catch((err) => current && setResult({ error: err instanceof Error ? err.message : "Preview failed" }))
+    }, 400)
+    return () => {
+      current = false
+      clearTimeout(t)
+    }
+  }, [providerId, config])
+
+  return (
+    <div className="border-border space-y-2 border-t pt-4" aria-live="polite">
+      <p className="label">Preview</p>
+      <p className={hint}>
+        A client connecting as <span className="font-mono">alice-{SAMPLE_TARGET}</span> reaches the gateway as:
+      </p>
+      {result === null ? (
+        <p className="text-muted-foreground">Rendering…</p>
+      ) : result.error ? (
+        <p className="text-critical">Can&apos;t render the sample: {result.error}</p>
+      ) : (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+          {(["address", "username", "password"] as const).map((k) => (
+            <div key={k} className="contents">
+              <dt className="text-muted-foreground capitalize">{k}</dt>
+              <dd className="font-mono break-all">{result.preview?.[k] || "—"}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
   )
 }

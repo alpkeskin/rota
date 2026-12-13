@@ -286,6 +286,7 @@ function PoolsPage() {
       geo_filters: p.geo_filters ?? [],
       isp_filters: p.isp_filters ?? [],
       tag_filters: p.tag_filters ?? [],
+      default_target: p.default_target ?? null,
     })
     setNewGeoCountry("")
     setNewGeoCity("")
@@ -299,13 +300,19 @@ function PoolsPage() {
       toast.error("Name is required")
       return
     }
+    const t = form.default_target
+    const target = t && (t.country || t.sticky_minutes) ? t : null
+    if (target?.city && !target.country) {
+      toast.error("Residential targeting: a city needs a country")
+      return
+    }
     setSaving(true)
     try {
       if (editPool) {
-        await api.updatePool(editPool.id, form)
+        await api.updatePool(editPool.id, { ...form, default_target: target })
         toast.success("Pool updated")
       } else {
-        const created = await api.createPool(form)
+        const created = await api.createPool({ ...form, default_target: target })
         toast.success("Pool created")
         selectPool(created.id)
       }
@@ -953,6 +960,74 @@ function PoolsPage() {
               <TagInput value={form.isp_filters ?? []} onChange={(isp_filters) => setForm({ ...form, isp_filters })} suggestions={ispList} placeholder="Comcast" />
               <p className="text-muted-foreground text-[0.6875rem] leading-4">Matches proxies whose ISP contains any of these.</p>
             </div>
+
+            <fieldset className="border-border space-y-3 border-t pt-4">
+              <legend className="label float-left mb-1 w-full">Residential targeting</legend>
+              <p className="text-muted-foreground clear-both text-[0.6875rem] leading-4">
+                What this pool asks residential gateways for. Unlike the filters above it doesn&apos;t choose members: with a country or a sticky session set,
+                requests through the pool only use proxies whose provider supports it. A client can still override each field in its username, e.g.{" "}
+                <span className="font-mono">alice-country-de</span>.
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="pool-target-country">Country</Label>
+                  <Input
+                    id="pool-target-country"
+                    className="font-mono"
+                    maxLength={2}
+                    placeholder="any"
+                    value={form.default_target?.country ?? ""}
+                    onChange={(e) => {
+                      const country = e.target.value.trim().toLowerCase()
+                      setForm({ ...form, default_target: { ...form.default_target, country, ...(country ? {} : { city: "" }) } })
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pool-target-city">City</Label>
+                  <Input
+                    id="pool-target-city"
+                    className="font-mono"
+                    placeholder={form.default_target?.country ? "any" : "set a country first"}
+                    disabled={!form.default_target?.country}
+                    value={form.default_target?.city ?? ""}
+                    onChange={(e) => setForm({ ...form, default_target: { ...form.default_target, city: e.target.value.toLowerCase().replace(/\s+/g, "_") } })}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="pool-target-session">Session</Label>
+                  <Select
+                    value={form.default_target?.sticky_minutes ? "sticky" : "rotate"}
+                    onValueChange={(v) => setForm({ ...form, default_target: { ...form.default_target, sticky_minutes: v === "sticky" ? 30 : 0 } })}
+                  >
+                    <SelectTrigger id="pool-target-session" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="rotate">New IP per request</SelectItem>
+                      <SelectItem value="sticky">Sticky</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {!!form.default_target?.sticky_minutes && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="pool-target-minutes">Keep the IP for (minutes)</Label>
+                    <Input
+                      id="pool-target-minutes"
+                      type="number"
+                      min={1}
+                      max={1440}
+                      value={form.default_target.sticky_minutes}
+                      onChange={(e) =>
+                        setForm({ ...form, default_target: { ...form.default_target, sticky_minutes: Math.max(1, Math.min(1440, parseInt(e.target.value) || 1)) } })
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            </fieldset>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">

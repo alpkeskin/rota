@@ -504,6 +504,7 @@ export interface CreatePoolRequest {
   auto_sync: boolean
   sync_mode?: "auto" | "manual"
   enabled: boolean
+  default_target?: PoolTarget | null // null clears it on update
 }
 
 export interface ProxyWithTags {
