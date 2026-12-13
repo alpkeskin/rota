@@ -41,6 +41,7 @@ const DEFAULT_FORM: CreateProxyUserRequest = {
   password: "",
   enabled: true,
   allow_working_proxies_export: false,
+  allow_mcp: false,
   main_pool_id: null,
   fallback_pool_ids: [],
   max_retries: 5,
@@ -101,6 +102,7 @@ export default function UsersPage() {
       password: "",
       enabled: u.enabled,
       allow_working_proxies_export: u.allow_working_proxies_export ?? false,
+      allow_mcp: u.allow_mcp ?? false,
       main_pool_id: u.main_pool_id ?? null,
       fallback_pool_ids: u.fallback_pool_ids ?? [],
       max_retries: u.max_retries,
@@ -126,6 +128,7 @@ export default function UsersPage() {
         const upd: UpdateProxyUserRequest = {
           enabled: form.enabled,
           allow_working_proxies_export: form.allow_working_proxies_export,
+          allow_mcp: form.allow_mcp,
           main_pool_id: form.main_pool_id,
           fallback_pool_ids: form.fallback_pool_ids,
           max_retries: form.max_retries,
@@ -175,6 +178,15 @@ export default function UsersPage() {
       load()
     } catch {
       toast.error("Failed to update export permission")
+    }
+  }
+
+  const toggleAllowMCP = async (u: ProxyUser) => {
+    try {
+      await api.updateProxyUser(u.id, { allow_mcp: !u.allow_mcp })
+      load()
+    } catch {
+      toast.error("Failed to update MCP access")
     }
   }
 
@@ -232,12 +244,13 @@ export default function UsersPage() {
       </PageHeader>
 
       <StatStrip
-        columns={4}
+        columns={5}
         stats={[
           { label: "Users", value: count(users.length), hint: `${count(enabled)} enabled` },
           { label: "With a main pool", value: count(withPool), hint: `${count(users.length - withPool)} on global rotation` },
           { label: "Pools available", value: count(pools.length), hint: `${count(pools.filter((p) => p.enabled).length)} enabled` },
           { label: "Export allowed", value: count(users.filter((u) => u.allow_working_proxies_export).length), hint: "can pull working lists via API" },
+          { label: "MCP allowed", value: count(users.filter((u) => u.allow_mcp).length), hint: "AI agents can sign in at /mcp" },
         ]}
       />
 
@@ -257,6 +270,7 @@ export default function UsersPage() {
                 <TableHead className="text-right">Rate limit</TableHead>
                 <TableHead>Enabled</TableHead>
                 <TableHead>Export API</TableHead>
+                <TableHead>MCP</TableHead>
                 <TableHead className="w-8" />
               </TableRow>
             </TableHeader>
@@ -296,6 +310,13 @@ export default function UsersPage() {
                       checked={u.allow_working_proxies_export ?? false}
                       onCheckedChange={() => toggleAllowExport(u)}
                       aria-label={`${u.username} export allowed`}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <Switch
+                      checked={u.allow_mcp ?? false}
+                      onCheckedChange={() => toggleAllowMCP(u)}
+                      aria-label={`${u.username} MCP access`}
                     />
                   </TableCell>
                   <TableCell className="text-right">
@@ -442,6 +463,13 @@ export default function UsersPage() {
                 <p className="text-muted-foreground mt-1 text-[0.6875rem] leading-4">Lets this user fetch its pool&apos;s alive proxies as a list over the API.</p>
               </div>
               <Switch id="user-export" checked={form.allow_working_proxies_export ?? false} onCheckedChange={(v) => setForm({ ...form, allow_working_proxies_export: v })} />
+            </div>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <Label htmlFor="user-mcp" className="text-foreground">MCP access</Label>
+                <p className="text-muted-foreground mt-1 text-[0.6875rem] leading-4">Lets an AI agent use /mcp with this user&apos;s credentials (fetch pages, get proxy URLs).</p>
+              </div>
+              <Switch id="user-mcp" checked={form.allow_mcp ?? false} onCheckedChange={(v) => setForm({ ...form, allow_mcp: v })} />
             </div>
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="user-enabled" className="text-foreground">Enabled</Label>
