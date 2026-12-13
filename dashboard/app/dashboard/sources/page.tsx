@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useState, useCallback, Suspense } from "react"
 import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/lib/api"
@@ -34,6 +34,7 @@ import { PageHeader, Content, EmptyLine, LoadingLine } from "@/components/page-h
 import { StatStrip } from "@/components/stat-strip"
 import { ErrorStatus, OkStatus, PendingStatus, RunningStatus, Tag } from "@/components/status"
 import { count, formatDateTime, humanizeMinutes, relative } from "@/lib/format"
+import { useUrlState } from "@/hooks/use-url-state"
 
 const PROTOCOLS = ["http", "https", "socks4", "socks4a", "socks5"] as const
 const DEFAULT_FORM: CreateSourceRequest = {
@@ -46,7 +47,19 @@ const DEFAULT_FORM: CreateSourceRequest = {
   cleanup_days: 7,
 }
 
+// ?add=<provider id> (from the Integrations page) opens "Add source" with that type chosen.
+const URL_DEFAULTS = { add: "" }
+
 export default function SourcesPage() {
+  return (
+    <Suspense fallback={<LoadingLine />}>
+      <SourcesView />
+    </Suspense>
+  )
+}
+
+function SourcesView() {
+  const [urlState, setUrlState] = useUrlState(URL_DEFAULTS)
   const [sources, setSources] = useState<ProxySource[]>([])
   const [loading, setLoading] = useState(true)
   const [fetchingId, setFetchingId] = useState<number | null>(null)
@@ -80,12 +93,20 @@ export default function SourcesPage() {
     api.getProviders().then((r) => setProviders(r.providers)).catch(() => toast.error("Failed to load providers"))
   }, [load])
 
-  const openCreate = () => {
+  const openCreate = useCallback((p?: ProviderInfo) => {
     setEditSource(null)
-    setForm(DEFAULT_FORM)
-    setConfig({})
+    setForm(p ? { ...DEFAULT_FORM, name: p.name, provider: p.id } : DEFAULT_FORM)
+    setConfig(p ? providerDefaults(p.fields) : {})
     setDialogOpen(true)
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!urlState.add || providers.length === 0) return
+    const p = providers.find((x) => x.id === urlState.add)
+    if (p) openCreate(p)
+    else toast.error("That integration isn't available in this build")
+    setUrlState({ add: "" }, { replace: true })
+  }, [urlState.add, providers, openCreate, setUrlState])
 
   const openEdit = (s: ProxySource) => {
     setEditSource(s)
@@ -212,7 +233,7 @@ export default function SourcesPage() {
         <Button variant="outline" onClick={handleEnrichGeo} disabled={enriching}>
           {enriching ? "Resolving GeoIP…" : "Resolve GeoIP"}
         </Button>
-        <Button onClick={openCreate}>Add source</Button>
+        <Button onClick={() => openCreate()}>Add source</Button>
       </PageHeader>
 
       <StatStrip

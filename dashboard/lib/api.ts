@@ -30,6 +30,10 @@ import {
   CreatePoolAlertRuleRequest,
   HealthStatus,
   ProviderInfo,
+  ProviderConfig,
+  SourceAlertRule,
+  UpsertSourceAlertRuleRequest,
+  TargetPreview,
 } from "./types"
 
 // Empty by default → same-origin: the browser calls /api and /ws on whatever
@@ -370,6 +374,11 @@ class ApiClient {
     return this.request("/api/v1/providers")
   }
 
+  // Public, no auth: usable directly as an <img> src. 404 when the provider has no logo.
+  providerLogoUrl(id: string): string {
+    return `${this.baseUrl}/api/v1/providers/${encodeURIComponent(id)}/logo`
+  }
+
   async getSources(): Promise<{ sources: ProxySource[] }> {
     return this.request("/api/v1/sources")
   }
@@ -388,6 +397,33 @@ class ApiClient {
 
   async fetchSourceNow(id: number): Promise<{ source: ProxySource; imported: number }> {
     return this.request(`/api/v1/sources/${id}/fetch`, { method: "POST" })
+  }
+
+  async refreshSourceBalance(id: number): Promise<ProxySource> {
+    return this.request(`/api/v1/sources/${id}/balance/refresh`, { method: "POST" })
+  }
+
+  async listSourceAlertRules(id: number): Promise<SourceAlertRule[]> {
+    return this.request(`/api/v1/sources/${id}/alert-rules`)
+  }
+
+  async upsertSourceAlertRule(id: number, meterKey: string, req: UpsertSourceAlertRuleRequest): Promise<SourceAlertRule> {
+    return this.request(`/api/v1/sources/${id}/alert-rules/${encodeURIComponent(meterKey)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    })
+  }
+
+  async deleteSourceAlertRule(id: number, meterKey: string): Promise<void> {
+    return this.request(`/api/v1/sources/${id}/alert-rules/${encodeURIComponent(meterKey)}`, { method: "DELETE" })
+  }
+
+  // target is Rota's client syntax without the user, e.g. "country-us-session-abc123".
+  async previewProviderTarget(providerId: string, config: ProviderConfig, target: string): Promise<TargetPreview> {
+    return this.request(`/api/v1/providers/${encodeURIComponent(providerId)}/preview`, {
+      method: "POST",
+      body: JSON.stringify({ config, target }),
+    })
   }
 
   async enrichGeo(): Promise<{ queued: number }> {

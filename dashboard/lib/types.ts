@@ -237,7 +237,47 @@ export interface ProviderInfo {
   website: string
   promo?: string
   sponsor: boolean
+  // What the provider supports, computed by the backend: "targeting",
+  // "balance", "preview".
+  capabilities: string[]
   fields: ProviderField[]
+}
+
+// One balance figure a provider reports. The UI renders by kind, never by key.
+export interface Meter {
+  key: string
+  label: string
+  kind: "money" | "bytes" | "count" | "date"
+  value?: number // money in minor units; bytes; count
+  limit?: number
+  currency?: string // ISO 4217; empty = unknown
+  date?: string // for "date", e.g. plan expiry
+}
+
+export interface SourceAlertRule {
+  id: number
+  source_id: number
+  meter_key: string
+  below: number // meter unit; days left for date meters
+  enabled: boolean
+  webhook_url: string
+  webhook_method: "POST" | "GET"
+  cooldown_minutes: number
+  last_fired_at?: string
+}
+
+export interface UpsertSourceAlertRuleRequest {
+  enabled: boolean
+  below: number
+  webhook_url: string
+  webhook_method?: "POST" | "GET"
+  cooldown_minutes?: number
+}
+
+export interface TargetPreview {
+  address: string
+  username: string
+  password: string // masked by the API
 }
 
 export type ProviderConfig = Record<string, unknown>
@@ -257,6 +297,9 @@ export interface ProxySource {
   last_error?: string
   cleanup_enabled: boolean
   cleanup_days: number
+  balance?: Meter[]           // last good balance (providers with "balance")
+  balance_checked_at?: string
+  balance_error?: string      // the latest check failed; balance is the previous one
   created_at: string
   updated_at: string
 }
@@ -306,8 +349,16 @@ export interface ProxyPool {
   geo_filters?: GeoFilter[]
   isp_filters?: string[]
   tag_filters?: string[]
+  default_target?: PoolTarget
   created_at: string
   updated_at: string
+}
+
+// A pool's default residential target; client targets override it per field.
+export interface PoolTarget {
+  country?: string
+  city?: string
+  sticky_minutes?: number // 0/absent = new exit per request
 }
 
 export interface PoolAlertRule {
