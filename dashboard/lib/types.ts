@@ -457,6 +457,7 @@ export interface ProxyUser {
   username: string
   enabled: boolean
   allow_working_proxies_export?: boolean
+  allow_mcp?: boolean
   main_pool_id?: number
   main_pool_name?: string
   fallback_pool_ids: number[]
@@ -471,6 +472,7 @@ export interface CreateProxyUserRequest {
   password: string
   enabled: boolean
   allow_working_proxies_export?: boolean
+  allow_mcp?: boolean
   main_pool_id?: number | null
   fallback_pool_ids: number[]
   max_retries: number
@@ -481,6 +483,7 @@ export interface UpdateProxyUserRequest {
   password?: string
   enabled?: boolean
   allow_working_proxies_export?: boolean
+  allow_mcp?: boolean
   main_pool_id?: number | null
   fallback_pool_ids?: number[]
   max_retries?: number

@@ -24,7 +24,7 @@ func NewUserRepository(db *database.DB) *UserRepository {
 func (r *UserRepository) List(ctx context.Context) ([]models.ProxyUser, error) {
 	query := `
 		SELECT pu.id, pu.username, pu.enabled,
-		       COALESCE(pu.allow_working_proxies_export, false),
+		       COALESCE(pu.allow_working_proxies_export, false), pu.allow_mcp,
 		       pu.main_pool_id, pu.fallback_pool_ids, pu.max_retries,
 		       COALESCE(pu.requests_per_minute, 0),
 		       pu.created_at, pu.updated_at,
@@ -43,7 +43,7 @@ func (r *UserRepository) List(ctx context.Context) ([]models.ProxyUser, error) {
 	for rows.Next() {
 		var u models.ProxyUser
 		if err := rows.Scan(
-			&u.ID, &u.Username, &u.Enabled, &u.AllowWorkingProxiesExport,
+			&u.ID, &u.Username, &u.Enabled, &u.AllowWorkingProxiesExport, &u.AllowMCP,
 			&u.MainPoolID, &u.FallbackPoolIDs, &u.MaxRetries,
 			&u.RequestsPerMinute,
 			&u.CreatedAt, &u.UpdatedAt, &u.MainPoolName,
@@ -64,7 +64,7 @@ func (r *UserRepository) List(ctx context.Context) ([]models.ProxyUser, error) {
 // GetByID returns a user by primary key (includes password_hash)
 func (r *UserRepository) GetByID(ctx context.Context, id int) (*models.ProxyUser, error) {
 	return r.scan(ctx, `SELECT id, username, password_hash, enabled,
-		COALESCE(allow_working_proxies_export, false),
+		COALESCE(allow_working_proxies_export, false), allow_mcp,
 		main_pool_id, fallback_pool_ids, max_retries,
 		COALESCE(requests_per_minute, 0),
 		created_at, updated_at
@@ -74,7 +74,7 @@ func (r *UserRepository) GetByID(ctx context.Context, id int) (*models.ProxyUser
 // GetByUsername returns a user by username (includes password_hash — used for auth)
 func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*models.ProxyUser, error) {
 	return r.scan(ctx, `SELECT id, username, password_hash, enabled,
-		COALESCE(allow_working_proxies_export, false),
+		COALESCE(allow_working_proxies_export, false), allow_mcp,
 		main_pool_id, fallback_pool_ids, max_retries,
 		COALESCE(requests_per_minute, 0),
 		created_at, updated_at
@@ -84,7 +84,7 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*m
 func (r *UserRepository) scan(ctx context.Context, query string, arg interface{}) (*models.ProxyUser, error) {
 	var u models.ProxyUser
 	err := r.db.Pool.QueryRow(ctx, query, arg).Scan(
-		&u.ID, &u.Username, &u.PasswordHash, &u.Enabled, &u.AllowWorkingProxiesExport,
+		&u.ID, &u.Username, &u.PasswordHash, &u.Enabled, &u.AllowWorkingProxiesExport, &u.AllowMCP,
 		&u.MainPoolID, &u.FallbackPoolIDs, &u.MaxRetries,
 		&u.RequestsPerMinute,
 		&u.CreatedAt, &u.UpdatedAt,
@@ -119,12 +119,12 @@ func (r *UserRepository) Create(ctx context.Context, req models.CreateProxyUserR
 
 	var u models.ProxyUser
 	err = r.db.Pool.QueryRow(ctx, `
-		INSERT INTO proxy_users (username, password_hash, enabled, allow_working_proxies_export, main_pool_id, fallback_pool_ids, max_retries, requests_per_minute)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, username, enabled, allow_working_proxies_export, main_pool_id, fallback_pool_ids, max_retries,
+		INSERT INTO proxy_users (username, password_hash, enabled, allow_working_proxies_export, main_pool_id, fallback_pool_ids, max_retries, requests_per_minute, allow_mcp)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING id, username, enabled, allow_working_proxies_export, allow_mcp, main_pool_id, fallback_pool_ids, max_retries,
 		          COALESCE(requests_per_minute, 0), created_at, updated_at
-	`, req.Username, string(hash), req.Enabled, req.AllowWorkingProxiesExport, req.MainPoolID, fbIDs, maxRetries, req.RequestsPerMinute,
-	).Scan(&u.ID, &u.Username, &u.Enabled, &u.AllowWorkingProxiesExport, &u.MainPoolID, &u.FallbackPoolIDs,
+	`, req.Username, string(hash), req.Enabled, req.AllowWorkingProxiesExport, req.MainPoolID, fbIDs, maxRetries, req.RequestsPerMinute, req.AllowMCP,
+	).Scan(&u.ID, &u.Username, &u.Enabled, &u.AllowWorkingProxiesExport, &u.AllowMCP, &u.MainPoolID, &u.FallbackPoolIDs,
 		&u.MaxRetries, &u.RequestsPerMinute, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("create user: %w", err)
@@ -150,6 +150,11 @@ func (r *UserRepository) Update(ctx context.Context, id int, req models.UpdatePr
 	allowExport := current.AllowWorkingProxiesExport
 	if req.AllowWorkingProxiesExport != nil {
 		allowExport = *req.AllowWorkingProxiesExport
+	}
+
+	allowMCP := current.AllowMCP
+	if req.AllowMCP != nil {
+		allowMCP = *req.AllowMCP
 	}
 
 	mainPoolID := current.MainPoolID
@@ -196,12 +201,13 @@ func (r *UserRepository) Update(ctx context.Context, id int, req models.UpdatePr
 			fallback_pool_ids            = $5,
 			max_retries                  = $6,
 			requests_per_minute          = $7,
+			allow_mcp                    = $9,
 			updated_at                   = NOW()
 		WHERE id = $8
-		RETURNING id, username, enabled, allow_working_proxies_export, main_pool_id, fallback_pool_ids, max_retries,
+		RETURNING id, username, enabled, allow_working_proxies_export, allow_mcp, main_pool_id, fallback_pool_ids, max_retries,
 		          COALESCE(requests_per_minute, 0), created_at, updated_at
-	`, hashPtr, enabled, allowExport, mainPoolID, fallbackPoolIDs, maxRetries, requestsPerMin, id,
-	).Scan(&u.ID, &u.Username, &u.Enabled, &u.AllowWorkingProxiesExport, &u.MainPoolID, &u.FallbackPoolIDs,
+	`, hashPtr, enabled, allowExport, mainPoolID, fallbackPoolIDs, maxRetries, requestsPerMin, id, allowMCP,
+	).Scan(&u.ID, &u.Username, &u.Enabled, &u.AllowWorkingProxiesExport, &u.AllowMCP, &u.MainPoolID, &u.FallbackPoolIDs,
 		&u.MaxRetries, &u.RequestsPerMinute, &u.CreatedAt, &u.UpdatedAt)
 
 	if err == pgx.ErrNoRows {

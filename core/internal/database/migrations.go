@@ -627,6 +627,16 @@ var migrations = []Migration{
 		`,
 		Down: `DROP TABLE IF EXISTS source_alert_rules;`,
 	},
+	{
+		Version:     31,
+		Description: "Add allow_mcp to proxy_users",
+		Up: `
+			ALTER TABLE proxy_users ADD COLUMN IF NOT EXISTS allow_mcp BOOLEAN NOT NULL DEFAULT false;
+		`,
+		Down: `
+			ALTER TABLE proxy_users DROP COLUMN IF EXISTS allow_mcp;
+		`,
+	},
 }
 
 // Migrate runs all pending migrations
