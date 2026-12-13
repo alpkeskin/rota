@@ -67,6 +67,8 @@ type UserAuthMiddleware struct {
 	// no-credentials path to decide whether an unauthenticated request may pass.
 	usersConfigured   bool
 	usersCheckedUntil time.Time
+
+	limits *userLimiter // requests_per_minute per user
 }
 
 // NewUserAuthMiddleware creates the middleware.
@@ -86,6 +88,7 @@ func NewUserAuthMiddleware(
 		rotSettings: rotSettings,
 		logger:      log,
 		cache:       make(map[string]userEntry),
+		limits:      newUserLimiter(),
 	}
 	// background goroutine: refresh all cached chains every 30s
 	go m.refreshLoop()
@@ -135,6 +138,10 @@ func (m *UserAuthMiddleware) HandleRequest(req *http.Request) (*http.Request, *h
 		}
 		// No valid auth path for these credentials → reject.
 		return req, unauthorized()
+	}
+
+	if ok, retry := m.limits.allow(chain.user, chain.rpm, time.Now()); !ok {
+		return req, tooManyForUser(chain.rpm, retry)
 	}
 
 	// Attach chain to context and strip the Proxy-Authorization header
@@ -250,6 +257,7 @@ func (m *UserAuthMiddleware) buildChain(ctx context.Context, user *models.ProxyU
 	}
 
 	chain := NewPoolChain(m.db, pools, maxRetry, user.ID, m.logger)
+	chain.user, chain.rpm = user.Username, user.RequestsPerMinute
 	chain.Refresh(ctx)
 	return chain, nil
 }

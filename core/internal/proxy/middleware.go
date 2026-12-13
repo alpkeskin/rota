@@ -152,6 +152,10 @@ func (m *RateLimitMiddleware) HandleRequest(req *http.Request) (*http.Request, *
 
 	// Get client IP
 	clientIP := m.getClientIP(req)
+	// Loopback is Rota's own MCP hop; /mcp limits the real caller instead.
+	if ip := net.ParseIP(clientIP); ip != nil && ip.IsLoopback() {
+		return req, nil
+	}
 
 	// Check rate limit
 	if !m.allow(clientIP) {
@@ -164,6 +168,15 @@ func (m *RateLimitMiddleware) HandleRequest(req *http.Request) (*http.Request, *
 // HandleConnect validates rate limits for HTTPS CONNECT requests
 func (m *RateLimitMiddleware) HandleConnect(req *http.Request) (*http.Request, *http.Response) {
 	return m.HandleRequest(req)
+}
+
+// Allow spends one request of ip's budget; true when allowed or the limiter
+// is disabled. Used by /mcp to limit its callers like the proxy port does.
+func (m *RateLimitMiddleware) Allow(ip string) bool {
+	m.mu.Lock()
+	enabled := m.enabled
+	m.mu.Unlock()
+	return !enabled || m.allow(ip)
 }
 
 // allow checks if the request is allowed based on rate limiting

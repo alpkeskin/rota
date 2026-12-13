@@ -29,6 +29,8 @@ type PoolChain struct {
 	logger    *logger.Logger
 	maxRetry  int // total upstream attempts across all pools
 	userID    int // proxy user the chain belongs to (sticky session ids)
+	user      string // proxy user's name (requests_per_minute key)
+	rpm       int    // proxy user's requests_per_minute, 0 = no limit
 
 	// failCounts tracks consecutive failures per proxy id so a single transient
 	// error doesn't evict an otherwise-healthy proxy (AUD-11).

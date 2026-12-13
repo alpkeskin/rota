@@ -49,6 +49,10 @@ func (p *proxyRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// AllowIP spends one request of ip's budget in the proxy port's per-IP rate
+// limiter; true when allowed or the limiter is disabled.
+func (s *Server) AllowIP(ip string) bool { return s.rateLimitMw.Allow(ip) }
+
 // writeHTTPResponse translates a middleware-returned *http.Response into
 // http.ResponseWriter calls. This bridges the middleware return convention
 // (returning *http.Response for reject) with the stdlib interface.
