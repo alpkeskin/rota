@@ -12,11 +12,14 @@ import (
 // Config holds all application configuration
 type Config struct {
 	ProxyPort int
-	APIPort   int
-	LogLevel  string
-	Database  DatabaseConfig
-	AdminUser string
-	AdminPass string
+	// PublicProxyAddr is the host:port agents use for the proxy port in MCP
+	// get_proxy answers (ROTA_PUBLIC_PROXY_ADDR); empty = the MCP request's host.
+	PublicProxyAddr string
+	APIPort         int
+	LogLevel        string
+	Database        DatabaseConfig
+	AdminUser       string
+	AdminPass       string
 	// AdminPassGenerated is true when ROTA_ADMIN_PASSWORD was not provided and a
 	// random password was generated. The server logs it once on first-boot seed.
 	AdminPassGenerated bool
@@ -104,9 +107,10 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		ProxyPort: getEnvAsInt("PROXY_PORT", 8000),
-		APIPort:   getEnvAsInt("API_PORT", 8001),
-		LogLevel:  getEnv("LOG_LEVEL", "info"),
+		ProxyPort:       getEnvAsInt("PROXY_PORT", 8000),
+		PublicProxyAddr: os.Getenv("ROTA_PUBLIC_PROXY_ADDR"),
+		APIPort:         getEnvAsInt("API_PORT", 8001),
+		LogLevel:        getEnv("LOG_LEVEL", "info"),
 		Database: DatabaseConfig{
 			Host:     getEnv("DB_HOST", "localhost"),
 			Port:     getEnvAsInt("DB_PORT", 5432),

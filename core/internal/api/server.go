@@ -11,6 +11,7 @@ import (
 	"github.com/alpkeskin/rota/core/internal/api/handlers"
 	"github.com/alpkeskin/rota/core/internal/config"
 	"github.com/alpkeskin/rota/core/internal/database"
+	"github.com/alpkeskin/rota/core/internal/mcp"
 	"github.com/alpkeskin/rota/core/internal/proxy"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/internal/services"
@@ -29,6 +30,7 @@ import (
 type ProxyServer interface {
 	ReloadSettings(ctx context.Context) error
 	InvalidateUser(username string)
+	AllowIP(ip string) bool
 }
 
 // Server represents the API server
@@ -40,6 +42,8 @@ type Server struct {
 	port              int
 	jwtKey            *handlers.SigningKey
 	authRL            *authRateLimiter
+	mcpRL             *authRateLimiter // /mcp sign-ins: per-IP only, apart from the admin login
+	mcpHandler        http.Handler
 	corsOrigins       []string
 	trustProxyHeaders bool
 
@@ -201,6 +205,8 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		log,
 	)
 
+	mcpRL := newAuthRateLimiter(cfg.AuthIPMaxAttempts, cfg.AuthIPWindowMinutes, cfg.AuthIPBlockMinutes, 0, 0, cfg.TrustProxyHeaders, log)
+
 	s = &Server{
 		router:               chi.NewRouter(),
 		logger:               log,
@@ -208,6 +214,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		port:                 cfg.APIPort,
 		jwtKey:               jwtKey,
 		authRL:               authRL,
+		mcpRL:                mcpRL,
 		corsOrigins:          cfg.CORSAllowedOrigins,
 		trustProxyHeaders:    cfg.TrustProxyHeaders,
 		authHandler:          authHandler,
@@ -263,6 +270,16 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	cleanupSvc.Start(svcCtx)
 
 	s.setupMiddleware()
+	s.mcpHandler = mcp.NewHandler(mcp.Deps{
+		Users:    userRepo,
+		ClientIP: mcpRL.clientIP,
+		AllowIP: func(ip string) bool {
+			return s.proxyServer == nil || s.proxyServer.AllowIP(ip)
+		},
+		ProxyPort:       cfg.ProxyPort,
+		PublicProxyAddr: cfg.PublicProxyAddr,
+		Logger:          log,
+	})
 	s.setupRoutes()
 
 	s.server = &http.Server{
@@ -325,6 +342,9 @@ func (s *Server) setupRoutes() {
 	// Auth: only login is public; everything else requires a valid JWT
 	// Auth rate limiter wraps the login handler — per-IP block + global lockout
 	s.router.With(s.authRL.Middleware()).Post("/api/v1/auth/login", s.authHandler.Login)
+
+	// MCP for AI agents: proxy-user Basic auth, its own per-IP sign-in limiter.
+	s.router.With(s.mcpRL.Middleware()).Handle("/mcp", s.mcpHandler)
 
 	// ── Protected routes (JWT required) ────────────────────────────────────
 	s.router.Route("/api/v1", func(r chi.Router) {

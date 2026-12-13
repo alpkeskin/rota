@@ -8,7 +8,7 @@
 # Production (HTTPS): SITE_ADDRESS=rota.example.com → Caddy gets a cert automatically
 {$SITE_ADDRESS::80} {
 	# API, WebSockets, Swagger docs and health → core
-	@core path /api/* /ws/* /docs /docs/* /health
+	@core path /api/* /ws/* /docs /docs/* /health /mcp
 	handle @core {
 		reverse_proxy rota-core:8001
 	}
