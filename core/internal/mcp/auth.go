@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"net/http"
 	"sync"
 	"time"
@@ -28,20 +29,26 @@ func CallerFrom(ctx context.Context) (Caller, bool) {
 }
 
 // authCache remembers accepted credentials for 60 s, so bcrypt runs once per
-// minute per user instead of on every MCP message.
+// minute per user instead of on every MCP message. Keyed by username so an
+// edit to the user can drop it at once (forget).
 type authCache struct {
 	users Authenticator
 	mu    sync.Mutex
-	ok    map[[32]byte]time.Time
+	ok    map[string]signIn
+}
+
+type signIn struct {
+	digest [32]byte // sha256 of the accepted password
+	until  time.Time
 }
 
 func (a *authCache) allowed(ctx context.Context, username, password string) bool {
-	key := sha256.Sum256([]byte(username + "\x00" + password))
+	digest := sha256.Sum256([]byte(password))
 	now := time.Now()
 	a.mu.Lock()
-	until, hit := a.ok[key]
+	e, hit := a.ok[username]
 	a.mu.Unlock()
-	if hit && now.Before(until) {
+	if hit && now.Before(e.until) && subtle.ConstantTimeCompare(digest[:], e.digest[:]) == 1 {
 		return true
 	}
 	u, err := a.users.Authenticate(ctx, username, password)
@@ -49,14 +56,20 @@ func (a *authCache) allowed(ctx context.Context, username, password string) bool
 		return false
 	}
 	a.mu.Lock()
-	for k, t := range a.ok { // drop expired entries; the map stays as small as active users
-		if now.After(t) {
+	for k, v := range a.ok { // drop expired entries; the map stays as small as active users
+		if now.After(v.until) {
 			delete(a.ok, k)
 		}
 	}
-	a.ok[key] = now.Add(time.Minute)
+	a.ok[username] = signIn{digest: digest, until: now.Add(time.Minute)}
 	a.mu.Unlock()
 	return true
+}
+
+func (a *authCache) forget(username string) {
+	a.mu.Lock()
+	delete(a.ok, username)
+	a.mu.Unlock()
 }
 
 func unauthorized(w http.ResponseWriter) {

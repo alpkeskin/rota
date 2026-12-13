@@ -6,7 +6,6 @@ package mcp
 import (
 	"context"
 	"net/http"
-	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -24,10 +23,16 @@ type Deps struct {
 	Logger          *logger.Logger
 }
 
+// Handler is the /mcp endpoint.
+type Handler struct {
+	auth *authCache
+	next http.Handler
+}
+
 // NewHandler returns the /mcp handler: IP limit (429), Basic auth (401), then
 // a stateless Streamable HTTP MCP server.
-func NewHandler(d Deps) http.Handler {
-	auth := &authCache{users: d.Users, ok: make(map[[32]byte]time.Time)}
+func NewHandler(d Deps) *Handler {
+	h := &Handler{auth: &authCache{users: d.Users, ok: make(map[string]signIn)}}
 	schemas := sdk.NewSchemaCache()
 	mcpHandler := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		s := sdk.NewServer(&sdk.Implementation{Name: "rota", Version: version.Version}, &sdk.ServerOptions{SchemaCache: schemas})
@@ -36,17 +41,24 @@ func NewHandler(d Deps) http.Handler {
 		return s
 	}, &sdk.StreamableHTTPOptions{Stateless: true})
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if d.AllowIP != nil && !d.AllowIP(d.ClientIP(r)) {
 			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 			return
 		}
 		user, pass, ok := r.BasicAuth()
-		if !ok || !auth.allowed(r.Context(), user, pass) {
+		if !ok || !h.auth.allowed(r.Context(), user, pass) {
 			unauthorized(w)
 			return
 		}
 		ctx := context.WithValue(r.Context(), callerKey{}, Caller{Username: user, Password: pass})
 		mcpHandler.ServeHTTP(w, r.WithContext(ctx))
 	})
+	return h
 }
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.next.ServeHTTP(w, r) }
+
+// Forget drops username's cached sign-in, so an edit to the user (MCP access,
+// password, enabled) applies to its next MCP request.
+func (h *Handler) Forget(username string) { h.auth.forget(username) }

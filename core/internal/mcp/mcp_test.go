@@ -208,3 +208,29 @@ func TestGetProxy(t *testing.T) {
 		t.Errorf("bad country: %+v %v", bad, err)
 	}
 }
+
+// Editing a user (MCP access off, new password, disabled) must apply at once,
+// as it does on the proxy port: Forget drops the cached sign-in.
+func TestMCPForgetDropsCachedSignIn(t *testing.T) {
+	users := newFakeUsers()
+	h := NewHandler(Deps{Users: users, ClientIP: func(*http.Request) string { return "203.0.113.9" }, ProxyPort: 8000, Logger: logger.New("error")})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	connect(t, srv.URL, "alice", "p@ss:1")
+
+	u := users.users["alice:p@ss:1"]
+	u.AllowMCP = false
+	users.users["alice:p@ss:1"] = u
+	h.Forget("alice")
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader(`{}`))
+	req.SetBasicAuth("alice", "p@ss:1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("after Forget with MCP access off: %d, want 401", resp.StatusCode)
+	}
+}

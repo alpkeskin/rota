@@ -43,7 +43,7 @@ type Server struct {
 	jwtKey            *handlers.SigningKey
 	authRL            *authRateLimiter
 	mcpRL             *authRateLimiter // /mcp sign-ins: per-IP only, apart from the admin login
-	mcpHandler        http.Handler
+	mcpHandler        *mcp.Handler
 	corsOrigins       []string
 	trustProxyHeaders bool
 
@@ -191,6 +191,9 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	userHandler := handlers.NewUserHandler(userRepo, poolRepo, log, func(username string) {
 		if s.proxyServer != nil {
 			s.proxyServer.InvalidateUser(username)
+		}
+		if s.mcpHandler != nil {
+			s.mcpHandler.Forget(username)
 		}
 	})
 
