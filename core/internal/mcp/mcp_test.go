@@ -234,3 +234,24 @@ func TestMCPForgetDropsCachedSignIn(t *testing.T) {
 		t.Errorf("after Forget with MCP access off: %d, want 401", resp.StatusCode)
 	}
 }
+
+// Behind a reverse proxy on the same host (Caddy on the host, tailscale serve)
+// the connection is loopback but Host is the public name. /mcp always needs
+// Basic auth, so the SDK's localhost guard must not answer 403 there.
+func TestMCPBehindSameHostReverseProxy(t *testing.T) {
+	srv := newTestHandler(t, newFakeUsers(), nil)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`))
+	req.Host = "rota.example.com"
+	req.SetBasicAuth("alice", "p@ss:1")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("public Host on a loopback connection: %d %s, want 200", resp.StatusCode, b)
+	}
+}

@@ -39,7 +39,13 @@ func NewHandler(d Deps) *Handler {
 		addFetchURL(s, d)
 		addGetProxy(s, d, r)
 		return s
-	}, &sdk.StreamableHTTPOptions{Stateless: true})
+	}, &sdk.StreamableHTTPOptions{
+		Stateless: true,
+		// The SDK's localhost guard 403s a public Host on a loopback connection,
+		// i.e. Rota behind a reverse proxy on the same host. It protects servers
+		// without auth; /mcp always demands Basic auth first.
+		DisableLocalhostProtection: true,
+	})
 
 	h.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if d.AllowIP != nil && !d.AllowIP(d.ClientIP(r)) {

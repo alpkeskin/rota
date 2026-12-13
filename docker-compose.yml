@@ -55,6 +55,9 @@ services:
       - ROTA_ADMIN_PASSWORD=${ROTA_ADMIN_PASSWORD:-}
       # Optional; unset = generated once and persisted in the DB.
       - JWT_SECRET=${JWT_SECRET:-}
+      # Optional: the proxy address MCP get_proxy hands to agents, when it differs
+      # from the host they reach /mcp on (e.g. proxy.example.com:8000).
+      - ROTA_PUBLIC_PROXY_ADDR=${ROTA_PUBLIC_PROXY_ADDR:-}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}
       # The core sits behind Caddy, so trust its X-Forwarded-For for the login
       # rate limiter's per-IP tracking. Set to false only if you expose the API
