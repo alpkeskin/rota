@@ -44,6 +44,11 @@ func NewPoolChain(db *database.DB, pools []models.ProxyPool, maxRetry, userID in
 	for _, p := range pools {
 		selectors = append(selectors, NewPoolSelector(db, p))
 	}
+	return newPoolChain(selectors, maxRetry, userID, log)
+}
+
+// newPoolChain builds a chain over existing (possibly shared) selectors.
+func newPoolChain(selectors []*PoolSelector, maxRetry, userID int, log *logger.Logger) *PoolChain {
 	return &PoolChain{
 		selectors:  selectors,
 		logger:     log,

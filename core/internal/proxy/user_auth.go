@@ -69,6 +69,11 @@ type UserAuthMiddleware struct {
 	usersCheckedUntil time.Time
 
 	limits *userLimiter // requests_per_minute per user
+
+	// selectors: pool id -> the selector every chain on that pool shares, so
+	// a pool is read once per refresh rather than once per user.
+	selMu     sync.Mutex
+	selectors map[int]*PoolSelector
 }
 
 // NewUserAuthMiddleware creates the middleware.
@@ -88,6 +93,7 @@ func NewUserAuthMiddleware(
 		rotSettings: rotSettings,
 		logger:      log,
 		cache:       make(map[string]userEntry),
+		selectors:   make(map[int]*PoolSelector),
 		limits:      newUserLimiter(),
 	}
 	// background goroutine: refresh all cached chains every 30s
@@ -256,10 +262,34 @@ func (m *UserAuthMiddleware) buildChain(ctx context.Context, user *models.ProxyU
 		maxRetry = 5
 	}
 
-	chain := NewPoolChain(m.db, pools, maxRetry, user.ID, m.logger)
+	selectors := make([]*PoolSelector, 0, len(pools))
+	for _, p := range pools {
+		sel, fresh := m.sharedSelector(p)
+		if fresh {
+			if err := sel.Refresh(ctx); err != nil {
+				m.logger.Warn("pool selector refresh failed", "pool_id", p.ID, "error", err)
+			}
+		}
+		selectors = append(selectors, sel)
+	}
+	chain := newPoolChain(selectors, maxRetry, user.ID, m.logger)
 	chain.user, chain.rpm = user.Username, user.RequestsPerMinute
-	chain.Refresh(ctx)
 	return chain, nil
+}
+
+// sharedSelector returns the selector for pool p, shared by all chains. A
+// pool whose rotation settings changed gets a new one (chains built before
+// keep the old one until their cache entry expires); fresh reports a new,
+// not yet loaded selector.
+func (m *UserAuthMiddleware) sharedSelector(p models.ProxyPool) (sel *PoolSelector, fresh bool) {
+	m.selMu.Lock()
+	defer m.selMu.Unlock()
+	if s, ok := m.selectors[p.ID]; ok && s.sameSettings(p) {
+		return s, false
+	}
+	s := NewPoolSelector(m.db, p)
+	m.selectors[p.ID] = s
+	return s, true
 }
 
 // hasProxyUsers reports whether any proxy_users are configured, with a 30s TTL
@@ -321,12 +351,43 @@ func (m *UserAuthMiddleware) refreshLoop() {
 			m.mu.Unlock()
 		}
 
-		// Refresh chains still in use so new proxies become available.
-		for _, entry := range live {
-			entry.chain.Refresh(ctx)
-		}
+		// Refresh pools still in use so new proxies become available.
+		m.refreshSelectors(ctx, live)
 		cancel()
 	}
+}
+
+// refreshLive refreshes the selectors of every unexpired cached chain once and
+// returns how many it refreshed.
+func (m *UserAuthMiddleware) refreshLive(ctx context.Context) int {
+	now := time.Now()
+	m.mu.RLock()
+	live := make([]userEntry, 0, len(m.cache))
+	for _, v := range m.cache {
+		if now.Before(v.expiresAt) {
+			live = append(live, v)
+		}
+	}
+	m.mu.RUnlock()
+	return m.refreshSelectors(ctx, live)
+}
+
+// refreshSelectors refreshes each selector used by entries once, however many
+// chains share it, and returns how many it refreshed.
+func (m *UserAuthMiddleware) refreshSelectors(ctx context.Context, entries []userEntry) int {
+	seen := map[*PoolSelector]bool{}
+	for _, e := range entries {
+		for _, sel := range e.chain.selectors {
+			if seen[sel] {
+				continue
+			}
+			seen[sel] = true
+			if err := sel.Refresh(ctx); err != nil {
+				m.logger.Warn("pool selector refresh failed", "pool_id", sel.poolID, "error", err)
+			}
+		}
+	}
+	return len(seen)
 }
 
 // InvalidateUser removes a user's cached chain (call after user is updated/deleted).

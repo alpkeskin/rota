@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -44,6 +45,15 @@ func NewPoolSelector(db *database.DB, pool models.ProxyPool) *PoolSelector {
 		stick:         pool.StickCount,
 		defaultTarget: pool.DefaultTarget,
 	}
+}
+
+// sameSettings reports whether the selector was built from pool's current
+// rotation settings and default target.
+func (ps *PoolSelector) sameSettings(pool models.ProxyPool) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.method == pool.RotationMethod && ps.stick == pool.StickCount &&
+		reflect.DeepEqual(ps.defaultTarget, pool.DefaultTarget)
 }
 
 // Refresh reloads only active/idle proxies that belong to this pool.
@@ -97,6 +107,11 @@ func (ps *PoolSelector) Refresh(ctx context.Context) error {
 		if tg != nil && (tg.Targetable == nil || tg.Targetable(upstreamOf(&p))) {
 			targeting[p.ID] = tg
 		}
+	}
+
+	if err := rows.Err(); err != nil {
+		// keep the previous list rather than serve part of the pool
+		return fmt.Errorf("pool selector refresh: %w", err)
 	}
 
 	ps.mu.Lock()
