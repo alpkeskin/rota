@@ -77,12 +77,17 @@ func (s *HCJobStore) Create(poolID int, poolName, checkURL string, workers int) 
 	return job
 }
 
-// Get returns a job by ID
+// Get returns a snapshot of a job by ID. It is a copy: the job's goroutine
+// keeps updating the stored job while the caller encodes it.
 func (s *HCJobStore) Get(id string) (*HCJob, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	j, ok := s.jobs[id]
-	return j, ok
+	if !ok {
+		return nil, false
+	}
+	c := *j
+	return &c, true
 }
 
 // Update mutates a job (caller must hold no lock)
@@ -126,7 +131,8 @@ func (s *HCJobStore) ListByPool(poolID int) []*HCJob {
 	var out []*HCJob
 	for _, j := range s.jobs {
 		if j.PoolID == poolID {
-			out = append(out, j)
+			c := *j // snapshot, as in Get
+			out = append(out, &c)
 		}
 	}
 	// sort newest first
@@ -161,6 +167,7 @@ func RunPoolHealthCheckAsync(
 		j.Total = len(proxies)
 	})
 
+	snapshot, _ := store.Get(job.ID) // the goroutine below writes to job
 	go func() {
 		store.Update(job.ID, func(j *HCJob) {
 			j.Status = HCJobRunning
@@ -168,7 +175,8 @@ func RunPoolHealthCheckAsync(
 
 		result, err := poolSvc.HealthCheckPoolWithProgress(
 			context.Background(), // use background so UI disconnect doesn't kill it
-			poolID, checkURL, workers,
+			// immediate: the user started this check, so results apply at once
+			poolID, checkURL, workers, true,
 			func(checked, active, failed int) {
 				store.Update(job.ID, func(j *HCJob) {
 					j.Progress = checked
@@ -199,5 +207,5 @@ func RunPoolHealthCheckAsync(
 		})
 	}()
 
-	return job, nil
+	return snapshot, nil
 }

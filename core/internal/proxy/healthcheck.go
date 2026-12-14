@@ -63,6 +63,11 @@ func NewHealthChecker(
 // manual test) the result is applied to the proxy status right away; when
 // false (periodic/background) the consecutive-failure accounting applies.
 func (h *HealthChecker) CheckProxy(ctx context.Context, proxy *models.Proxy, immediate bool) (*models.ProxyTestResult, error) {
+	return h.checkProxy(ctx, proxy, "", immediate)
+}
+
+// checkProxy is CheckProxy against checkURL; empty means the settings URL.
+func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, checkURL string, immediate bool) (*models.ProxyTestResult, error) {
 	startTime := time.Now()
 
 	// Load settings if not cached (guarded — AUD-8).
@@ -125,7 +130,10 @@ func (h *HealthChecker) CheckProxy(ctx context.Context, proxy *models.Proxy, imm
 	}
 
 	// Create request
-	req, err := http.NewRequestWithContext(ctx, "GET", settings.URL, nil)
+	if checkURL == "" {
+		checkURL = settings.URL
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", checkURL, nil)
 	if err != nil {
 		result.Status = "failed"
 		errMsg := fmt.Sprintf("failed to create request: %v", err)
@@ -282,40 +290,60 @@ func (h *HealthChecker) CheckAllProxiesWithProgress(
 	}
 
 	h.logger.Info("starting health check", "proxy_count", len(proxies), "workers", settings.Workers)
+	results := h.runChecks(ctx, proxies, "", settings.Workers, immediate, onProgress)
+	h.logger.Info("health check completed", "proxy_count", len(proxies))
 
-	// Create worker pool
-	wp := workerpool.New(settings.Workers)
+	return results, nil
+}
+
+// CheckProxies checks proxies against checkURL (empty = the settings URL) with
+// the current health-check settings, on at most workers goroutines (empty or
+// out of range = the settings value). immediate is as in CheckProxy. Pool
+// health checks use it, so every check follows the same rules.
+func (h *HealthChecker) CheckProxies(
+	ctx context.Context,
+	proxies []*models.Proxy,
+	checkURL string,
+	workers int,
+	immediate bool,
+	onProgress func(checked, active, failed int),
+) ([]models.ProxyTestResult, error) {
+	all, err := h.settingsRepo.GetAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load settings: %w", err)
+	}
+	h.setSettings(&all.HealthCheck)
+	if workers < 1 || workers > 100 {
+		workers = all.HealthCheck.Workers
+	}
+	return h.runChecks(ctx, proxies, checkURL, workers, immediate, onProgress), nil
+}
+
+// runChecks checks proxies on a worker pool and returns results in input order.
+func (h *HealthChecker) runChecks(
+	ctx context.Context,
+	proxies []*models.Proxy,
+	checkURL string,
+	workers int,
+	immediate bool,
+	onProgress func(checked, active, failed int),
+) []models.ProxyTestResult {
+	wp := workerpool.New(workers)
 	results := make([]models.ProxyTestResult, len(proxies))
 	var checked, active, failed atomic.Int64
-
-	// Submit jobs
-	for i, proxy := range proxies {
-		idx := i
-		p := proxy
+	for i, p := range proxies {
 		wp.Submit(func() {
-			result, err := h.CheckProxy(ctx, p, immediate)
+			result, err := h.checkProxy(ctx, p, checkURL, immediate)
 			if err != nil {
-				h.logger.Error("health check error",
-					"proxy_id", p.ID,
-					"proxy_address", p.Address,
-					"error", err,
-				)
-				results[idx] = models.ProxyTestResult{
-					ID:       p.ID,
-					Address:  p.Address,
-					Status:   "failed",
-					TestedAt: time.Now(),
-				}
+				h.logger.Error("health check error", "proxy_id", p.ID, "proxy_address", p.Address, "error", err)
 				errMsg := err.Error()
-				results[idx].Error = &errMsg
-				failed.Add(1)
+				result = &models.ProxyTestResult{ID: p.ID, Address: p.Address, Status: "failed", TestedAt: time.Now(), Error: &errMsg}
+			}
+			results[i] = *result
+			if result.Status == "active" {
+				active.Add(1)
 			} else {
-				results[idx] = *result
-				if result.Status == "active" {
-					active.Add(1)
-				} else {
-					failed.Add(1)
-				}
+				failed.Add(1)
 			}
 			checked.Add(1)
 			if onProgress != nil {
@@ -323,13 +351,8 @@ func (h *HealthChecker) CheckAllProxiesWithProgress(
 			}
 		})
 	}
-
-	// Wait for all jobs to complete
 	wp.StopWait()
-
-	h.logger.Info("health check completed", "proxy_count", len(proxies))
-
-	return results, nil
+	return results
 }
 
 // createTransport creates an HTTP transport for the proxy
