@@ -407,7 +407,6 @@ function SourcesView() {
                     {providers.map((p) => (
                       <SelectItem key={p.id} value={p.id}>
                         {p.name}
-                        {p.sponsor ? " · Sponsor" : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
