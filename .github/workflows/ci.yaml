@@ -48,9 +48,11 @@ jobs:
         working-directory: core
         env:
           ROTA_TEST_DSN: postgres://rota:rota@localhost:5432/rota_test?sslmode=disable
+          CGO_ENABLED: "1" # the race detector needs cgo
         # -p 1: packages share one test database (non-destructive DDL, per-test
         # row cleanup), so they must not run in parallel against it.
-        run: go test -p 1 ./...
+        # -race: the proxy engine, MCP and pool checks share state across goroutines.
+        run: go test -race -p 1 ./...
 
   dashboard-lint:
     name: Dashboard (lint + build)
@@ -95,7 +97,7 @@ jobs:
         with:
           node-version: "22"
       # Syntax only: the examples need a running Rota to do anything.
-      - run: bash -n examples/*.sh
+      - run: for f in examples/*.sh; do bash -n "$f"; done
       - run: python -m py_compile examples/*.py
       - run: for f in examples/*.mjs; do node --check "$f"; done
       - run: for f in examples/mcp/*.json; do python -m json.tool "$f" > /dev/null; done
