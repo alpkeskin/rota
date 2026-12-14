@@ -12,7 +12,7 @@ import { count } from "@/lib/format"
 // Capabilities a reader can act on; "preview" is a form detail, not a reason to pick a provider.
 const CAPABILITY_LABELS: Record<string, string> = { targeting: "Targeting", balance: "Balance" }
 
-const GUIDE_URL = "https://github.com/alpkeskin/rota/blob/main/docs/providers.md"
+const SPONSOR_URL = "https://github.com/sponsors/alpkeskin/"
 
 /** Sponsor links say where the visit came from; other providers' links are left as they are. */
 function websiteFor(p: ProviderInfo): string {
@@ -127,9 +127,9 @@ export default function IntegrationsPage() {
         )}
         {state === "ready" && (
           <p className="text-muted-foreground mt-6">
-            Selling proxies? An integration is one Go file.{" "}
-            <a href={GUIDE_URL} target="_blank" rel="noopener noreferrer" className="text-foreground font-medium underline-offset-4 hover:underline">
-              Add your integration
+            Selling proxies? Sponsor Rota to get your integration listed here.{" "}
+            <a href={SPONSOR_URL} target="_blank" rel="noopener noreferrer" className="text-foreground font-medium underline-offset-4 hover:underline">
+              Become a sponsor
             </a>
           </p>
         )}
