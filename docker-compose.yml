@@ -26,6 +26,9 @@ services:
     build:
       context: ./core
       dockerfile: Dockerfile
+      args:
+        # Reported by /health. Bump with each release tag; ROTA_VERSION overrides.
+        VERSION: ${ROTA_VERSION:-v3.0.0}
     container_name: rota-core
     restart: unless-stopped
     volumes:
@@ -63,6 +66,16 @@ services:
       # rate limiter's per-IP tracking. Set to false only if you expose the API
       # directly without a trusted reverse proxy (AUD-20).
       - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-true}
+      # Optional tuning; unset = the defaults documented in .env.example.
+      - AUTH_IP_MAX_ATTEMPTS=${AUTH_IP_MAX_ATTEMPTS:-}
+      - AUTH_IP_WINDOW_MINUTES=${AUTH_IP_WINDOW_MINUTES:-}
+      - AUTH_IP_BLOCK_MINUTES=${AUTH_IP_BLOCK_MINUTES:-}
+      - AUTH_GLOBAL_MAX_PER_MINUTE=${AUTH_GLOBAL_MAX_PER_MINUTE:-}
+      - AUTH_GLOBAL_LOCKOUT_MINUTES=${AUTH_GLOBAL_LOCKOUT_MINUTES:-}
+      - GEOIP_BATCH_REQUESTS_PER_MINUTE=${GEOIP_BATCH_REQUESTS_PER_MINUTE:-}
+      - GEOIP_BATCH_SIZE=${GEOIP_BATCH_SIZE:-}
+      - GEOIP_LOCAL_BATCH_SIZE=${GEOIP_LOCAL_BATCH_SIZE:-}
+      - GEOIP_MAX_RETRIES=${GEOIP_MAX_RETRIES:-}
     networks:
       - rota-network
     healthcheck:
