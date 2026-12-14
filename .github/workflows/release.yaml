@@ -281,8 +281,10 @@ jobs:
             CHANGELOG=$(git log --pretty=format:"- %s (%h)" $PREV_TAG..$CURRENT_TAG)
           fi
 
-          # Write to file to handle multiline
-          echo "$CHANGELOG" > changelog.txt
+          # Write to file to handle multiline; hand-written notes for the tag,
+          # if any, go first.
+          NOTES=".github/release-notes/${CURRENT_TAG}.md"
+          { [ -f "$NOTES" ] && cat "$NOTES" && echo; echo "$CHANGELOG"; } > changelog.txt
 
           # Set output
           echo "current_tag=$CURRENT_TAG" >> $GITHUB_OUTPUT
