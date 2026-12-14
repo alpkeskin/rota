@@ -11,6 +11,7 @@ import (
 	"github.com/alpkeskin/rota/core/internal/api/handlers"
 	"github.com/alpkeskin/rota/core/internal/config"
 	"github.com/alpkeskin/rota/core/internal/database"
+	"github.com/alpkeskin/rota/core/internal/mcp"
 	"github.com/alpkeskin/rota/core/internal/proxy"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/internal/services"
@@ -28,6 +29,8 @@ import (
 // ProxyServer interface for reloading proxy pool
 type ProxyServer interface {
 	ReloadSettings(ctx context.Context) error
+	InvalidateUser(username string)
+	AllowIP(ip string) bool
 }
 
 // Server represents the API server
@@ -37,8 +40,10 @@ type Server struct {
 	logger            *logger.Logger
 	db                *database.DB
 	port              int
-	jwtSecret         string
+	jwtKey            *handlers.SigningKey
 	authRL            *authRateLimiter
+	mcpRL             *authRateLimiter // /mcp sign-ins: per-IP only, apart from the admin login
+	mcpHandler        *mcp.Handler
 	corsOrigins       []string
 	trustProxyHeaders bool
 
@@ -60,6 +65,7 @@ type Server struct {
 	metricsHandler       *handlers.MetricsHandler
 	documentationHandler *handlers.DocumentationHandler
 	sourceHandler        *handlers.SourceHandler
+	providerHandler      *handlers.ProviderHandler
 	poolHandler          *handlers.PoolHandler
 	userHandler          *handlers.UserHandler
 }
@@ -89,20 +95,48 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		log.Warn("======================================================")
 	}
 
+	// An explicitly set ROTA_ADMIN_PASSWORD is the recovery path for a lost
+	// password: it wins over whatever is stored. A generated one never does.
+	adminReset := false
+	if !cfg.AdminPassGenerated {
+		if changed, err := adminRepo.ResetFromEnv(context.Background(), cfg.AdminUser, cfg.AdminPass); err != nil {
+			log.Warn("failed to apply admin credentials from env", "error", err)
+		} else if changed {
+			log.Warn("admin credentials reset from ROTA_ADMIN_USER/ROTA_ADMIN_PASSWORD; unset ROTA_ADMIN_PASSWORD to keep dashboard changes")
+			adminReset = true
+		}
+	}
+
 	// The JWT signing key is persisted in the database so a restart (deploy,
 	// crash, `docker restart`) does not log every dashboard session out.
 	// JWT_SECRET overrides it for operators who manage the key themselves.
+	// A password change rotates the key (revoking older tokens): persisted
+	// unless JWT_SECRET pins it, then in memory until the next restart.
+	secrets := repository.NewSecretRepository(db)
+	newSecret := secrets.RotateJWTSecret
 	jwtSecret := cfg.JWTSecret
-	if jwtSecret == "" {
-		secret, created, err := repository.NewSecretRepository(db).EnsureJWTSecret(context.Background())
+	if jwtSecret != "" {
+		newSecret = func(context.Context) (string, error) { return generateJWTSecret(), nil }
+	} else {
+		var secret string
+		var err error
+		if adminReset {
+			// The env reset is the recovery path after a leak: revoke old tokens.
+			secret, err = secrets.RotateJWTSecret(context.Background())
+		} else {
+			var created bool
+			secret, created, err = secrets.EnsureJWTSecret(context.Background())
+			if created {
+				log.Info("generated and stored a new JWT secret")
+			}
+		}
 		if err != nil {
 			log.Warn("failed to load persisted JWT secret; sessions will not survive this restart", "error", err)
 			secret = generateJWTSecret()
-		} else if created {
-			log.Info("generated and stored a new JWT secret")
 		}
 		jwtSecret = secret
 	}
+	jwtKey := handlers.NewSigningKey(jwtSecret)
 
 	// Create usage tracker for health checks
 	tracker := proxy.NewUsageTracker(proxyRepo)
@@ -118,10 +152,10 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	// 60s timeout and was flapping pool-marked 'failed' proxies back to 'active',
 	// putting dead proxies back into rotation. Pool-level health checks (cron-
 	// scheduled per pool in PoolService) are the single source of truth.
-	poolSvc := services.NewPoolService(poolRepo, proxyRepo, log)
+	poolSvc := services.NewPoolService(poolRepo, proxyRepo, healthChecker, log)
 
 	// Initialize handlers
-	authHandler := handlers.NewAuthHandler(settingsRepo, adminRepo, log, jwtSecret, cfg.AdminUser, cfg.AdminPass)
+	authHandler := handlers.NewAuthHandler(settingsRepo, adminRepo, log, jwtKey, newSecret, !cfg.AdminPassGenerated)
 	healthHandler := handlers.NewHealthHandler(db, proxyRepo, log)
 	dashboardHandler := handlers.NewDashboardHandler(dashboardRepo, proxyRepo, log)
 	proxyHandler := handlers.NewProxyHandler(proxyRepo, healthChecker, log)
@@ -148,8 +182,20 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	)
 	documentationHandler := handlers.NewDocumentationHandler()
 	sourceHandler := handlers.NewSourceHandler(sourceRepo, sourceSvc, log)
+	// Low-balance alerts are checked right after each successful balance read.
+	sourceAlerts := services.NewSourceAlerts(sourceRepo, log)
+	balanceSvc := services.NewBalanceService(sourceRepo, sourceAlerts.Check, log)
+	sourceHandler.SetBalanceService(balanceSvc)
 	poolHandler := handlers.NewPoolHandler(poolRepo, poolSvc, log)
-	userHandler := handlers.NewUserHandler(userRepo, poolRepo, log)
+	var s *Server
+	userHandler := handlers.NewUserHandler(userRepo, poolRepo, log, func(username string) {
+		if s.proxyServer != nil {
+			s.proxyServer.InvalidateUser(username)
+		}
+		if s.mcpHandler != nil {
+			s.mcpHandler.Forget(username)
+		}
+	})
 
 	// Auth rate limiter (per-IP block + global lockout)
 	authRL := newAuthRateLimiter(
@@ -162,13 +208,16 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		log,
 	)
 
-	s := &Server{
+	mcpRL := newAuthRateLimiter(cfg.AuthIPMaxAttempts, cfg.AuthIPWindowMinutes, cfg.AuthIPBlockMinutes, 0, 0, cfg.TrustProxyHeaders, log)
+
+	s = &Server{
 		router:               chi.NewRouter(),
 		logger:               log,
 		db:                   db,
 		port:                 cfg.APIPort,
-		jwtSecret:            jwtSecret,
+		jwtKey:               jwtKey,
 		authRL:               authRL,
+		mcpRL:                mcpRL,
 		corsOrigins:          cfg.CORSAllowedOrigins,
 		trustProxyHeaders:    cfg.TrustProxyHeaders,
 		authHandler:          authHandler,
@@ -181,6 +230,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		metricsHandler:       metricsHandler,
 		documentationHandler: documentationHandler,
 		sourceHandler:        sourceHandler,
+		providerHandler:      handlers.NewProviderHandler(log),
 		poolHandler:          poolHandler,
 		userHandler:          userHandler,
 	}
@@ -202,6 +252,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	// Alert watcher + proxy cleanup services
 	alertWatcher := services.NewAlertWatcher(poolRepo, log)
 	cleanupSvc := services.NewProxyCleanupService(proxyRepo, settingsRepo, log)
+	cleanupSvc.OnDeleted = proxy.ClearTransportCache
 
 	// Start background services under a cancellable context so they can be
 	// stopped on shutdown before the DB is closed (AUD-6). Their loops all
@@ -210,6 +261,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	s.cancelServices = cancelServices
 	geoSvc.StartAutoUpdate(svcCtx)
 	sourceSvc.Start(svcCtx)
+	balanceSvc.Start(svcCtx)
 	poolSvc.Start(svcCtx)
 	alertWatcher.Start(svcCtx)
 
@@ -221,6 +273,16 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	cleanupSvc.Start(svcCtx)
 
 	s.setupMiddleware()
+	s.mcpHandler = mcp.NewHandler(mcp.Deps{
+		Users:    userRepo,
+		ClientIP: mcpRL.clientIP,
+		AllowIP: func(ip string) bool {
+			return s.proxyServer == nil || s.proxyServer.AllowIP(ip)
+		},
+		ProxyPort:       cfg.ProxyPort,
+		PublicProxyAddr: cfg.PublicProxyAddr,
+		Logger:          log,
+	})
 	s.setupRoutes()
 
 	s.server = &http.Server{
@@ -269,6 +331,8 @@ func (s *Server) setupMiddleware() {
 func (s *Server) setupRoutes() {
 	// ── Fully public routes ────────────────────────────────────────────────
 	s.router.Get("/health", s.healthHandler.Health)
+	// Provider logos are public so the dashboard can use plain <img> tags.
+	s.router.Get("/api/v1/providers/{id}/logo", s.providerHandler.Logo)
 
 	// API Documentation (public — read-only reference)
 	s.router.Get("/docs", s.documentationHandler.ServeDocumentation)
@@ -282,9 +346,12 @@ func (s *Server) setupRoutes() {
 	// Auth rate limiter wraps the login handler — per-IP block + global lockout
 	s.router.With(s.authRL.Middleware()).Post("/api/v1/auth/login", s.authHandler.Login)
 
+	// MCP for AI agents: proxy-user Basic auth, its own per-IP sign-in limiter.
+	s.router.With(s.mcpRL.Middleware()).Handle("/mcp", s.mcpHandler)
+
 	// ── Protected routes (JWT required) ────────────────────────────────────
 	s.router.Route("/api/v1", func(r chi.Router) {
-		r.Use(JWTMiddleware(s.jwtSecret))
+		r.Use(JWTMiddleware(s.jwtKey))
 
 		// Auth (require token — change-password, whoami)
 		r.Post("/auth/change-password", s.authHandler.ChangePassword)
@@ -327,11 +394,17 @@ func (s *Server) setupRoutes() {
 		r.Post("/settings/geoip/update-db", s.settingsHandler.UpdateGeoIPDB)
 
 		// Proxy Sources
+		r.Get("/providers", s.providerHandler.List)
+		r.Post("/providers/{id}/preview", s.providerHandler.Preview)
 		r.Get("/sources", s.sourceHandler.List)
 		r.Post("/sources", s.sourceHandler.Create)
 		r.Put("/sources/{id}", s.sourceHandler.Update)
 		r.Delete("/sources/{id}", s.sourceHandler.Delete)
 		r.Post("/sources/{id}/fetch", s.sourceHandler.FetchNow)
+		r.Post("/sources/{id}/balance/refresh", s.sourceHandler.RefreshBalance)
+		r.Get("/sources/{id}/alert-rules", s.sourceHandler.ListAlertRules)
+		r.Put("/sources/{id}/alert-rules/{meter_key}", s.sourceHandler.PutAlertRule)
+		r.Delete("/sources/{id}/alert-rules/{meter_key}", s.sourceHandler.DeleteAlertRule)
 		r.Post("/sources/enrich-geo", s.sourceHandler.EnrichGeo)
 
 		// Proxy Users (per-user pool authentication)
@@ -368,8 +441,8 @@ func (s *Server) setupRoutes() {
 	})
 
 	// WebSocket routes — protected via token query param
-	s.router.With(JWTMiddleware(s.jwtSecret)).Get("/ws/dashboard", s.websocketHandler.DashboardWebSocket)
-	s.router.With(JWTMiddleware(s.jwtSecret)).Get("/ws/logs", s.websocketHandler.LogsWebSocket)
+	s.router.With(JWTMiddleware(s.jwtKey)).Get("/ws/dashboard", s.websocketHandler.DashboardWebSocket)
+	s.router.With(JWTMiddleware(s.jwtKey)).Get("/ws/logs", s.websocketHandler.LogsWebSocket)
 }
 
 // Start starts the API server

@@ -23,7 +23,7 @@
     <h1>Rota in production</h1>
     <svg viewBox="0 0 1000 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-dark-title architecture-dark-desc">
       <title id="architecture-dark-title">Rota in production</title>
-      <desc id="architecture-dark-desc">Architecture diagram: an admin browser reaches Caddy, which serves the dashboard and forwards API and WebSocket calls to the Go core; the core stores state in TimescaleDB, and the same core accepts client traffic on port 8000 and rotates it through the upstream proxy pool.</desc>
+      <desc id="architecture-dark-desc">Architecture diagram: an admin browser reaches Caddy, which serves the dashboard and forwards API and WebSocket calls to the Go core; the core stores state in PostgreSQL (TimescaleDB optional) and imports proxies from provider APIs such as Byteful or plain lists; the same core accepts client traffic on port 8000 and rotates it through those upstream proxies.</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#b3b3b3"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#c7dff7"/></marker>
@@ -44,6 +44,7 @@
         <line x1="632" y1="268" x2="728" y2="268" stroke="#b3b3b3" stroke-width="1.2" marker-end="url(#arrow)"/>
         <path d="M 168,424 H 504 Q 512,424 512,416 V 304" fill="none" stroke="#b3b3b3" stroke-width="1.2" marker-end="url(#arrow)"/>
         <path d="M 568,304 V 416 Q 568,424 576,424 H 728" fill="none" stroke="#c7dff7" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <path d="M 768,392 V 368 Q 768,360 760,360 H 624 Q 616,360 616,352 V 304" fill="none" stroke="#b3b3b3" stroke-width="1.2" marker-end="url(#arrow)"/>
 
         <!-- Arrow labels -->
         <rect x="184" y="244" width="40" height="12" rx="2" fill="#0d1117"/>
@@ -58,6 +59,8 @@
         <text x="356" y="413" fill="#b3b3b3" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">:8000 · USER:PASS</text>
         <rect x="624" y="404" width="48" height="12" rx="2" fill="#0d1117"/>
         <text x="648" y="413" fill="#c7dff7" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ROTATE</text>
+        <rect x="656" y="340" width="64" height="12" rx="2" fill="#0d1117"/>
+        <text x="688" y="349" fill="#b3b3b3" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">IMPORT</text>
 
         <!-- Nodes -->
         <rect x="40" y="232" width="128" height="64" rx="6" fill="#0d1117"/>
@@ -88,8 +91,8 @@
         <rect x="728" y="232" width="160" height="72" rx="6" fill="rgba(240,240,240,0.05)" stroke="#b3b3b3" stroke-width="1"/>
         <rect x="736" y="240" width="20" height="12" rx="2" fill="transparent" stroke="rgba(240,240,240,0.40)" stroke-width="0.8"/>
         <text x="746" y="249" fill="#b3b3b3" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">DB</text>
-        <text x="808" y="272" fill="#f0f0f0" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">TimescaleDB</text>
-        <text x="808" y="288" fill="#b3b3b3" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">proxies · pools · requests</text>
+        <text x="808" y="272" fill="#f0f0f0" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">PostgreSQL</text>
+        <text x="808" y="288" fill="#b3b3b3" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">TimescaleDB optional</text>
         <rect x="40" y="392" width="128" height="64" rx="6" fill="#0d1117"/>
         <rect x="40" y="392" width="128" height="64" rx="6" fill="rgba(179,179,179,0.10)" stroke="#8b8b8b" stroke-width="1"/>
         <rect x="48" y="400" width="26" height="12" rx="2" fill="transparent" stroke="rgba(240,240,240,0.22)" stroke-width="0.8"/>
@@ -101,7 +104,7 @@
         <rect x="736" y="400" width="32" height="12" rx="2" fill="transparent" stroke="rgba(240,240,240,0.22)" stroke-width="0.8"/>
         <text x="752" y="409" fill="#8b8b8b" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">POOL</text>
         <text x="808" y="428" fill="#f0f0f0" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Upstream proxies</text>
-        <text x="808" y="444" fill="#b3b3b3" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">HTTP · SOCKS4 · SOCKS5</text>
+        <text x="808" y="444" fill="#b3b3b3" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Byteful · lists · manual</text>
 
         <!-- Legend -->
         <line x1="40" y1="468" x2="960" y2="468" stroke="rgba(240,240,240,0.12)" stroke-width="0.8"/>

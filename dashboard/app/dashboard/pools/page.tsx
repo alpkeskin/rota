@@ -286,6 +286,7 @@ function PoolsPage() {
       geo_filters: p.geo_filters ?? [],
       isp_filters: p.isp_filters ?? [],
       tag_filters: p.tag_filters ?? [],
+      default_target: p.default_target ?? null,
     })
     setNewGeoCountry("")
     setNewGeoCity("")
@@ -299,13 +300,19 @@ function PoolsPage() {
       toast.error("Name is required")
       return
     }
+    const t = form.default_target
+    const target = t && (t.country || t.sticky_minutes) ? t : null
+    if (target?.city && !target.country) {
+      toast.error("Residential targeting: a city needs a country")
+      return
+    }
     setSaving(true)
     try {
       if (editPool) {
-        await api.updatePool(editPool.id, form)
+        await api.updatePool(editPool.id, { ...form, default_target: target })
         toast.success("Pool updated")
       } else {
-        const created = await api.createPool(form)
+        const created = await api.createPool({ ...form, default_target: target })
         toast.success("Pool created")
         selectPool(created.id)
       }
@@ -663,7 +670,7 @@ function PoolsPage() {
                             label: "Rotation",
                             value: `${ROTATION_LABELS[selectedPool.rotation_method] || selectedPool.rotation_method}${selectedPool.rotation_method === "stick" ? ` · ${selectedPool.stick_count} requests` : ""}`,
                           },
-                          { label: "Membership", value: selectedPool.sync_mode === "manual" ? "Manual — never rebuilt" : selectedPool.auto_sync ? "Auto — rebuilt on import" : "Auto — sync by hand" },
+                          { label: "Membership", value: selectedPool.sync_mode === "manual" ? "Manual, never rebuilt" : selectedPool.auto_sync ? "Auto, rebuilt on import" : "Auto, sync by hand" },
                           { label: "Enabled", value: <OnOff on={selectedPool.enabled} onLabel="Yes" offLabel="No" /> },
                           { label: "Health check", value: selectedPool.health_check_enabled ? selectedPool.health_check_cron : "off", mono: selectedPool.health_check_enabled },
                           { label: "Check URL", value: selectedPool.health_check_url, mono: true, wide: false },
@@ -673,7 +680,7 @@ function PoolsPage() {
                             wide: true,
                             value:
                               geoFiltersOf(selectedPool).length + (selectedPool.tag_filters?.length ?? 0) + (selectedPool.isp_filters?.length ?? 0) === 0 ? (
-                                <span className="text-muted-foreground">none — membership is manual</span>
+                                <span className="text-muted-foreground">none, membership is manual</span>
                               ) : (
                                 <span className="flex flex-wrap gap-1">
                                   {geoFiltersOf(selectedPool).map((g) => (
@@ -766,7 +773,7 @@ function PoolsPage() {
                                   <TableCell>
                                     <ProxyStatus status={pp.status} />
                                   </TableCell>
-                                  <TableCell className="num text-right">{percent(pp.success_rate)}</TableCell>
+                                  <TableCell className="num text-right">{pp.requests > 0 ? percent(pp.success_rate) : <span className="text-muted-foreground">—</span>}</TableCell>
                                   <TableCell className="num text-muted-foreground text-right">{pp.avg_response_time ? ms(pp.avg_response_time) : "—"}</TableCell>
                                   <TableCell className="text-right">
                                     <Button variant="ghost" size="icon-sm" aria-label={`Remove ${pp.address}`} onClick={() => handleRemoveProxyFromPool(pp.proxy_id)}>
@@ -799,7 +806,7 @@ function PoolsPage() {
                         </Button>
                       </div>
                       {alertRules.length === 0 ? (
-                        <p className="text-muted-foreground py-4 text-center">No rules — nobody is told when this pool runs dry.</p>
+                        <p className="text-muted-foreground py-4 text-center">No rules yet. Nobody is told when this pool runs dry.</p>
                       ) : (
                         <ul className="divide-border divide-y">
                           {alertRules.map((rule) => (
@@ -931,7 +938,7 @@ function PoolsPage() {
                         disabled={already}
                         className="border-border text-muted-foreground hover:bg-accent hover:text-foreground inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[0.6875rem] leading-4 font-medium transition-colors disabled:opacity-40"
                         onClick={() => setForm({ ...form, geo_filters: [...(form.geo_filters ?? []), { country_code: gc.country_code }] })}
-                        title={`${gc.country_name ?? gc.country_code} — ${gc.total} proxies`}
+                        title={`${gc.country_name ?? gc.country_code}: ${gc.total} proxies`}
                       >
                         {gc.country_code}
                         <span className="num">{gc.total}</span>
@@ -945,7 +952,7 @@ function PoolsPage() {
             <div className="space-y-1.5">
               <Label>Tag filters</Label>
               <TagInput value={form.tag_filters ?? []} onChange={(tag_filters) => setForm({ ...form, tag_filters })} suggestions={tagList} placeholder="local-socks" />
-              <p className="text-muted-foreground text-[0.6875rem] leading-4">Matches proxies carrying all of these tags — the way to pool proxies that have no GeoIP data.</p>
+              <p className="text-muted-foreground text-[0.6875rem] leading-4">Matches proxies carrying all of these tags. Use it to pool proxies that have no GeoIP data.</p>
             </div>
 
             <div className="space-y-1.5">
@@ -953,6 +960,74 @@ function PoolsPage() {
               <TagInput value={form.isp_filters ?? []} onChange={(isp_filters) => setForm({ ...form, isp_filters })} suggestions={ispList} placeholder="Comcast" />
               <p className="text-muted-foreground text-[0.6875rem] leading-4">Matches proxies whose ISP contains any of these.</p>
             </div>
+
+            <fieldset className="border-border space-y-3 border-t pt-4">
+              <legend className="label float-left mb-1 w-full">Residential targeting</legend>
+              <p className="text-muted-foreground clear-both text-[0.6875rem] leading-4">
+                What this pool asks residential gateways for. Unlike the filters above it doesn&apos;t choose members: with a country or a sticky session set,
+                requests through the pool only use proxies whose provider supports it. A client can still override each field in its username, e.g.{" "}
+                <span className="font-mono">alice-country-de</span>.
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="pool-target-country">Country</Label>
+                  <Input
+                    id="pool-target-country"
+                    className="font-mono"
+                    maxLength={2}
+                    placeholder="any"
+                    value={form.default_target?.country ?? ""}
+                    onChange={(e) => {
+                      const country = e.target.value.trim().toLowerCase()
+                      setForm({ ...form, default_target: { ...form.default_target, country, ...(country ? {} : { city: "" }) } })
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pool-target-city">City</Label>
+                  <Input
+                    id="pool-target-city"
+                    className="font-mono"
+                    placeholder={form.default_target?.country ? "any" : "set a country first"}
+                    disabled={!form.default_target?.country}
+                    value={form.default_target?.city ?? ""}
+                    onChange={(e) => setForm({ ...form, default_target: { ...form.default_target, city: e.target.value.toLowerCase().replace(/\s+/g, "_") } })}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="pool-target-session">Session</Label>
+                  <Select
+                    value={form.default_target?.sticky_minutes ? "sticky" : "rotate"}
+                    onValueChange={(v) => setForm({ ...form, default_target: { ...form.default_target, sticky_minutes: v === "sticky" ? 30 : 0 } })}
+                  >
+                    <SelectTrigger id="pool-target-session" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="rotate">New IP per request</SelectItem>
+                      <SelectItem value="sticky">Sticky</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {!!form.default_target?.sticky_minutes && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="pool-target-minutes">Keep the IP for (minutes)</Label>
+                    <Input
+                      id="pool-target-minutes"
+                      type="number"
+                      min={1}
+                      max={1440}
+                      value={form.default_target.sticky_minutes}
+                      onChange={(e) =>
+                        setForm({ ...form, default_target: { ...form.default_target, sticky_minutes: Math.max(1, Math.min(1440, parseInt(e.target.value) || 1)) } })
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            </fieldset>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -1073,7 +1148,7 @@ function PoolsPage() {
               <Label htmlFor="rule-url">Webhook URL</Label>
               <Input id="rule-url" className="font-mono" placeholder="https://hooks.slack.com/…" required value={alertForm.webhook_url} onChange={(e) => setAlertForm({ ...alertForm, webhook_url: e.target.value })} />
               <p className="text-muted-foreground text-[0.6875rem] leading-4">
-                Any URL receives the JSON payload. For a Telegram topic use the bot&apos;s sendMessage endpoint — the text is generated:{" "}
+                Any URL receives the JSON payload. For a Telegram topic use the bot&apos;s sendMessage endpoint; the text is generated:{" "}
                 <span className="font-mono break-all">https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage?chat_id=&lt;-100…&gt;&amp;message_thread_id=&lt;topic&gt;</span>
               </p>
             </div>

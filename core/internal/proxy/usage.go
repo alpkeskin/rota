@@ -99,13 +99,9 @@ func (t *UsageTracker) RecordRequest(ctx context.Context, record RequestRecord) 
 		}
 		return nil
 	}
-	// Synchronous fallback (e.g. before StartBatchWriter, or in tests).
-	if err := t.insertProxyRequest(ctx, record); err != nil {
-		return fmt.Errorf("failed to insert proxy request: %w", err)
-	}
-	if err := t.updateProxyStats(ctx, record); err != nil {
-		return fmt.Errorf("failed to update proxy stats: %w", err)
-	}
+	// Synchronous fallback (before StartBatchWriter): a one-record flush, so
+	// the stats rule lives only in updateStatsBatchSQL.
+	t.flush(ctx, []RequestRecord{record})
 	return nil
 }
 
@@ -155,7 +151,7 @@ func (t *UsageTracker) batchWriter() {
 }
 
 // proxyAgg accumulates a flush window's deltas for one proxy, preserving the
-// sequential consecutive-failure semantics of updateProxyStats.
+// sequential consecutive-failure semantics of a per-request update.
 type proxyAgg struct {
 	reqDelta       int
 	succDelta      int
@@ -200,7 +196,7 @@ func aggregateRecords(batch []RequestRecord) (order []int, aggs map[int]*proxyAg
 }
 
 // updateStatsBatchSQL folds a flush window's per-proxy deltas into a single row
-// update. It reproduces updateProxyStats/AUD-17/AUD-38 semantics:
+// update. It reproduces the per-request AUD-17/AUD-38 semantics:
 //   - avg weighted by successful_requests (batched sum == sequential result),
 //   - a success anywhere in the window resets the consecutive-failure count,
 //   - only trailing failures accumulate, marking 'failed' at >= 3.
@@ -287,115 +283,6 @@ func (t *UsageTracker) logErr(msg string, err error) {
 	}
 }
 
-// insertProxyRequest inserts a record into the proxy_requests hypertable
-func (t *UsageTracker) insertProxyRequest(ctx context.Context, record RequestRecord) error {
-	query := `
-		INSERT INTO proxy_requests (
-			proxy_id, proxy_address, method, url, status_code, success, response_time, error, timestamp
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`
-
-	var errorMsg *string
-	if record.ErrorMessage != "" {
-		errorMsg = &record.ErrorMessage
-	}
-
-	var statusCode *int
-	if record.StatusCode > 0 {
-		statusCode = &record.StatusCode
-	}
-
-	_, err := t.repo.GetDB().Pool.Exec(
-		ctx,
-		query,
-		record.ProxyID,
-		record.ProxyAddress,
-		record.Method,
-		record.RequestedURL,
-		statusCode,
-		record.Success,
-		record.ResponseTime,
-		errorMsg,
-		record.Timestamp,
-	)
-
-	return err
-}
-
-// updateProxyStats updates proxy statistics in the proxies table (synchronous path)
-func (t *UsageTracker) updateProxyStats(ctx context.Context, record RequestRecord) error {
-	// Use a single query to update all statistics atomically
-	// Note: We calculate avg_response_time correctly by using current requests value before increment
-	query := `
-		UPDATE proxies
-		SET
-			requests = requests + 1,
-			successful_requests = CASE
-				WHEN $2 THEN successful_requests + 1
-				ELSE successful_requests
-			END,
-			failed_requests = CASE
-				WHEN $2 THEN 0  -- Reset consecutive failures on success
-				ELSE failed_requests + 1
-			END,
-			-- Only fold response time into the average for successful requests,
-			-- weighted by the number of successful requests, so failures (which
-			-- record ResponseTime=0) don't drag the average toward 0 (AUD-38).
-			avg_response_time = CASE
-				WHEN $2 THEN (
-					CASE
-						WHEN successful_requests = 0 THEN $3
-						ELSE ((avg_response_time * successful_requests) + $3) / (successful_requests + 1)
-					END
-				)::INTEGER
-				ELSE avg_response_time
-			END,
-			last_check = $4,
-			last_error = CASE
-				WHEN $2 THEN NULL  -- Clear error on success
-				ELSE $5
-			END,
-			status = CASE
-				WHEN $2 THEN 'active'  -- Success = active
-				ELSE CASE
-					WHEN (failed_requests + 1) >= 3 THEN 'failed'  -- 3 consecutive failures = failed
-					ELSE status
-				END
-			END,
-			updated_at = NOW()
-		WHERE id = $1
-	`
-
-	var errorMsg *string
-	if record.ErrorMessage != "" {
-		errorMsg = &record.ErrorMessage
-	}
-
-	_, err := t.repo.GetDB().Pool.Exec(
-		ctx,
-		query,
-		record.ProxyID,
-		record.Success,
-		record.ResponseTime,
-		record.Timestamp,
-		errorMsg,
-	)
-
-	return err
-}
-
-// UpdateProxyStatus updates only the status of a proxy
-func (t *UsageTracker) UpdateProxyStatus(ctx context.Context, proxyID int, status string) error {
-	query := `
-		UPDATE proxies
-		SET status = $1, updated_at = NOW()
-		WHERE id = $2
-	`
-
-	_, err := t.repo.GetDB().Pool.Exec(ctx, query, status, proxyID)
-	return err
-}
-
 // RecordHealthCheck records a health check result
 func (t *UsageTracker) RecordHealthCheck(ctx context.Context, proxyID int, success bool, responseTime int, errorMsg string) error {
 	now := time.Now()
@@ -457,48 +344,4 @@ func (t *UsageTracker) RecordManualTestResult(ctx context.Context, proxyID int, 
 
 	_, err := t.repo.GetDB().Pool.Exec(ctx, query, now, lastError, status, success, proxyID)
 	return err
-}
-
-// GetRecentRequests retrieves recent requests for a proxy
-func (t *UsageTracker) GetRecentRequests(ctx context.Context, proxyID int, limit int) ([]RequestRecord, error) {
-	// The proxy_requests table stores success (bool) and error — not status /
-	// error_message, which don't exist (AUD-18).
-	query := `
-		SELECT
-			proxy_id, method, url, COALESCE(status_code, 0), success, response_time,
-			COALESCE(error, '') AS error, timestamp
-		FROM proxy_requests
-		WHERE proxy_id = $1
-		ORDER BY timestamp DESC
-		LIMIT $2
-	`
-
-	rows, err := t.repo.GetDB().Pool.Query(ctx, query, proxyID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	records := make([]RequestRecord, 0, limit)
-	for rows.Next() {
-		var record RequestRecord
-
-		err := rows.Scan(
-			&record.ProxyID,
-			&record.Method,
-			&record.RequestedURL,
-			&record.StatusCode,
-			&record.Success,
-			&record.ResponseTime,
-			&record.ErrorMessage,
-			&record.Timestamp,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		records = append(records, record)
-	}
-
-	return records, nil
 }

@@ -87,9 +87,10 @@
   --brand: #0b2555;
   --brand-foreground: oklch(0.985 0 0);
 
-  /* Status palette, fixed across both modes. */
-  --good: #0ca30c;
-  --warning: #fab219;
+  /* Status palette. Stepped per mode so status words clear WCAG AA (4.5:1)
+     on both surfaces; same three hues. */
+  --good: #087a08;
+  --warning: #9a5c00;
   --critical: #d03b3b;
 
   /* Categorical series in fixed slots — assigned per entity, never cycled. */
@@ -134,7 +135,7 @@
 
   --good: #0ca30c;
   --warning: #fab219;
-  --critical: #d03b3b;
+  --critical: #e66767;
 
   /* Same three hues re-stepped for a dark surface — a chosen dark palette,
      not an automatic inversion. */
@@ -157,6 +158,13 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+  }
+  /* Tailwind v4 dropped the pointer cursor on buttons; set it once for every control. */
+  :is(a[href], button, summary, select, label[for], [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="combobox"]):not(:disabled, [aria-disabled="true"], [data-disabled]) {
+    cursor: pointer;
+  }
+  :is(button, select, input, textarea):disabled {
+    cursor: not-allowed;
   }
   body {
     @apply bg-background text-foreground;

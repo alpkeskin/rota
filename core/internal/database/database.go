@@ -14,7 +14,18 @@ import (
 type DB struct {
 	Pool   *pgxpool.Pool
 	logger *logger.Logger
+	// hasTimescale is set by DetectTimescale (run at the start of Migrate).
+	hasTimescale bool
 }
+
+// NewFromPool wraps an existing pool (tests, tools).
+func NewFromPool(pool *pgxpool.Pool, log *logger.Logger) *DB {
+	return &DB{Pool: pool, logger: log}
+}
+
+// HasTimescale reports whether the timescaledb extension is available. Valid
+// after Migrate.
+func (db *DB) HasTimescale() bool { return db.hasTimescale }
 
 // Config holds database pool configuration
 type Config struct {
@@ -59,6 +70,8 @@ func New(ctx context.Context, cfg *config.DatabaseConfig, poolCfg *Config, log *
 	poolConfig.MaxConnLifetime = poolCfg.MaxConnLifetime
 	poolConfig.MaxConnIdleTime = poolCfg.MaxConnIdleTime
 	poolConfig.HealthCheckPeriod = poolCfg.HealthCheckPeriod
+	// Timestamp columns carry no zone and are read back as UTC, so NOW() must be UTC too.
+	poolConfig.ConnConfig.RuntimeParams["timezone"] = "UTC"
 
 	// Set connect timeout
 	connectCtx, cancel := context.WithTimeout(ctx, poolCfg.ConnectTimeout)

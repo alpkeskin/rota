@@ -167,7 +167,7 @@ export default function LogsPage() {
             {logs.length === 0
               ? isStreaming
                 ? "Waiting for the first event…"
-                : "Nothing captured yet — press Start to stream."
+                : "Nothing captured yet. Press Start to stream."
               : "No line matches these filters."}
           </EmptyLine>
         ) : (

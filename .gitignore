@@ -62,3 +62,5 @@ data/*
 # external brain
 rota_brain/
 CLAUDE.md
+# Internal planning docs (specs, plans): kept locally, not shipped
+docs/superpowers/

@@ -7,6 +7,7 @@ import (
 
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -26,7 +27,8 @@ const sourceColumns = `
 	enabled, interval_minutes,
 	last_fetched_at, last_count, last_total, last_error,
 	cleanup_enabled, cleanup_days,
-	created_at, updated_at
+	created_at, updated_at,
+	balance, balance_checked_at, balance_error
 `
 
 // scanSource scans a single row into ProxySource. row can be pgx.Row or pgx.Rows.
@@ -40,6 +42,7 @@ func scanSource(r rowScanner, s *models.ProxySource) error {
 		&s.IntervalMinutes, &s.LastFetchedAt, &s.LastCount, &s.LastTotal, &s.LastError,
 		&s.CleanupEnabled, &s.CleanupDays,
 		&s.CreatedAt, &s.UpdatedAt,
+		&s.Balance, &s.BalanceCheckedAt, &s.BalanceError,
 	)
 }
 
@@ -227,4 +230,78 @@ func (r *SourceRepository) GetDueForFetch(ctx context.Context) ([]models.ProxySo
 		sources = append(sources, s)
 	}
 	return sources, nil
+}
+
+// SetBalance records a balance check. A failed check keeps the last good
+// balance and only sets balance_error.
+func (r *SourceRepository) SetBalance(ctx context.Context, id int, meters []providers.Meter, checkErr error) error {
+	var err error
+	if checkErr != nil {
+		_, err = r.db.Pool.Exec(ctx, `UPDATE proxy_sources SET balance_error = $2, balance_checked_at = NOW() WHERE id = $1`, id, checkErr.Error())
+	} else {
+		_, err = r.db.Pool.Exec(ctx, `UPDATE proxy_sources SET balance = $2, balance_error = NULL, balance_checked_at = NOW() WHERE id = $1`, id, meters)
+	}
+	if err != nil {
+		return fmt.Errorf("set balance: %w", err)
+	}
+	return nil
+}
+
+const alertRuleColumns = `id, source_id, meter_key, below, enabled, webhook_url, webhook_method, cooldown_minutes, last_fired_at`
+
+func scanAlertRule(r rowScanner, a *models.SourceAlertRule) error {
+	return r.Scan(&a.ID, &a.SourceID, &a.MeterKey, &a.Below, &a.Enabled, &a.WebhookURL, &a.WebhookMethod, &a.CooldownMinutes, &a.LastFiredAt)
+}
+
+// ListAlertRules returns a source's low-balance rules.
+func (r *SourceRepository) ListAlertRules(ctx context.Context, sourceID int) ([]models.SourceAlertRule, error) {
+	rows, err := r.db.Pool.Query(ctx, `SELECT `+alertRuleColumns+` FROM source_alert_rules WHERE source_id = $1 ORDER BY meter_key`, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list alert rules: %w", err)
+	}
+	defer rows.Close()
+	rules := []models.SourceAlertRule{}
+	for rows.Next() {
+		var a models.SourceAlertRule
+		if err := scanAlertRule(rows, &a); err != nil {
+			return nil, fmt.Errorf("scan alert rule: %w", err)
+		}
+		rules = append(rules, a)
+	}
+	return rules, rows.Err()
+}
+
+// UpsertAlertRule creates or replaces the rule for (source, meter). A
+// replaced rule keeps its last_fired_at, so editing doesn't re-fire at once.
+func (r *SourceRepository) UpsertAlertRule(ctx context.Context, sourceID int, meterKey string, req models.UpsertSourceAlertRuleRequest) (*models.SourceAlertRule, error) {
+	var a models.SourceAlertRule
+	err := scanAlertRule(r.db.Pool.QueryRow(ctx, `
+		INSERT INTO source_alert_rules (source_id, meter_key, below, enabled, webhook_url, webhook_method, cooldown_minutes)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (source_id, meter_key) DO UPDATE SET
+			below = EXCLUDED.below, enabled = EXCLUDED.enabled, webhook_url = EXCLUDED.webhook_url,
+			webhook_method = EXCLUDED.webhook_method, cooldown_minutes = EXCLUDED.cooldown_minutes, updated_at = NOW()
+		RETURNING `+alertRuleColumns,
+		sourceID, meterKey, req.Below, req.Enabled, req.WebhookURL, req.WebhookMethod, req.CooldownMinutes), &a)
+	if err != nil {
+		return nil, fmt.Errorf("upsert alert rule: %w", err)
+	}
+	return &a, nil
+}
+
+// DeleteAlertRule removes a rule; false when there was none.
+func (r *SourceRepository) DeleteAlertRule(ctx context.Context, sourceID int, meterKey string) (bool, error) {
+	tag, err := r.db.Pool.Exec(ctx, `DELETE FROM source_alert_rules WHERE source_id = $1 AND meter_key = $2`, sourceID, meterKey)
+	if err != nil {
+		return false, fmt.Errorf("delete alert rule: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// MarkAlertFired records when a rule last sent its webhook.
+func (r *SourceRepository) MarkAlertFired(ctx context.Context, ruleID int, at time.Time) error {
+	if _, err := r.db.Pool.Exec(ctx, `UPDATE source_alert_rules SET last_fired_at = $2 WHERE id = $1`, ruleID, at); err != nil {
+		return fmt.Errorf("mark alert fired: %w", err)
+	}
+	return nil
 }

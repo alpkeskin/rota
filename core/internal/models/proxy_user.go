@@ -10,6 +10,7 @@ type ProxyUser struct {
 	PasswordHash              string    `json:"-"` // bcrypt, never in JSON
 	Enabled                   bool      `json:"enabled"`
 	AllowWorkingProxiesExport bool      `json:"allow_working_proxies_export"`
+	AllowMCP                  bool      `json:"allow_mcp"` // may use /mcp with these credentials
 	MainPoolID                *int      `json:"main_pool_id,omitempty"`
 	FallbackPoolIDs           []int     `json:"fallback_pool_ids"`
 	MaxRetries                int       `json:"max_retries"`
@@ -34,6 +35,7 @@ type CreateProxyUserRequest struct {
 	Password                  string `json:"password"                     validate:"required,min=6"`
 	Enabled                   bool   `json:"enabled"`
 	AllowWorkingProxiesExport bool   `json:"allow_working_proxies_export"`
+	AllowMCP                  bool   `json:"allow_mcp"`
 	MainPoolID                *int   `json:"main_pool_id,omitempty"`
 	FallbackPoolIDs           []int  `json:"fallback_pool_ids"`
 	MaxRetries                int    `json:"max_retries"                   validate:"min=1,max=50"`
@@ -45,6 +47,7 @@ type UpdateProxyUserRequest struct {
 	Password                  string `json:"password,omitempty"`
 	Enabled                   *bool  `json:"enabled,omitempty"`
 	AllowWorkingProxiesExport *bool  `json:"allow_working_proxies_export,omitempty"`
+	AllowMCP                  *bool  `json:"allow_mcp,omitempty"`
 	MainPoolID                *int   `json:"main_pool_id"`         // null clears it
 	FallbackPoolIDs           []int  `json:"fallback_pool_ids"`    // replaces list
 	MaxRetries                int    `json:"max_retries,omitempty"`

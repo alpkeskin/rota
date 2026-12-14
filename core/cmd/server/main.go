@@ -41,6 +41,9 @@ import (
 )
 
 func main() {
+	// Timestamp columns carry no zone: pgx writes a time's wall clock and reads it
+	// back as UTC. Run the process in UTC so a non-UTC host stores the right instant.
+	time.Local = time.UTC
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/pkg/logger"
 )
 
 // TestConnectViaHTTPStandalone tests the HTTP CONNECT handshake against a mock proxy.
@@ -185,7 +187,7 @@ func TestConnectViaSocks5_ConnectionRefused(t *testing.T) {
 		Protocol: "socks5",
 	}
 
-	_, err := connectViaSocks5(proxy, "example.com:443")
+	_, err := connectViaSocks5(proxy, "example.com:443", 5*time.Second)
 	if err == nil {
 		t.Fatal("expected error for unreachable SOCKS5 proxy")
 	}
@@ -299,5 +301,74 @@ func TestConnectViaHTTPStandalone_NoOverRead(t *testing.T) {
 	}
 	if string(buf[:n]) != tunnelData {
 		t.Fatalf("tunnel bytes corrupted: got %q, want %q", buf[:n], tunnelData)
+	}
+}
+
+// silentListener accepts TCP connections and never answers, like a proxy that
+// hangs mid-handshake. Closed when the test ends.
+func silentListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns = append(conns, c)
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		for _, c := range conns {
+			c.Close()
+		}
+	})
+	return ln.Addr().String()
+}
+
+// TestSocks5ConnectTimesOut: a SOCKS5 proxy that never answers must not hang
+// the client until the OS gives up (minutes); the tunnel timeout applies.
+func TestSocks5ConnectTimesOut(t *testing.T) {
+	proxy := &models.Proxy{Address: silentListener(t), Protocol: "socks5"}
+	done := make(chan error, 1)
+	go func() {
+		_, err := connectViaSocks5(proxy, "example.com:443", time.Second)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected an error from a silent proxy")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SOCKS5 CONNECT did not time out")
+	}
+}
+
+// TestGlobalPoolConnectSupportsSocks4: the global-pool CONNECT path must speak
+// every protocol the pool path does, or working SOCKS4 proxies get marked failed.
+func TestGlobalPoolConnectSupportsSocks4(t *testing.T) {
+	h := &UpstreamProxyHandler{settings: &models.RotationSettings{Timeout: 1}, logger: logger.New("error")}
+	_, err := h.tryConnectWithRetries(&models.Proxy{Address: "127.0.0.1:1", Protocol: "socks4"}, "example.com:443", 1)
+	if err == nil || strings.Contains(err.Error(), "unsupported") {
+		t.Fatalf("err = %v, want a dial error, not unsupported protocol", err)
+	}
+}
+
+// TestRemoveHopByHopHeadersHonoursConnection: headers named in Connection are
+// hop-by-hop too (RFC 7230 §6.1) and must not reach the upstream.
+func TestRemoveHopByHopHeadersHonoursConnection(t *testing.T) {
+	req, _ := http.NewRequest("GET", "http://example.test/", nil)
+	req.Header.Set("Connection", "keep-alive, X-Private")
+	req.Header.Set("X-Private", "secret")
+	req.Header.Set("X-Public", "ok")
+	(&UpstreamProxyHandler{}).removeHopByHopHeaders(req)
+	if req.Header.Get("X-Private") != "" || req.Header.Get("Connection") != "" || req.Header.Get("X-Public") != "ok" {
+		t.Fatalf("headers after strip: %v", req.Header)
 	}
 }

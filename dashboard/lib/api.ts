@@ -28,6 +28,12 @@ import {
   UpdateProxyUserRequest,
   PoolAlertRule,
   CreatePoolAlertRuleRequest,
+  HealthStatus,
+  ProviderInfo,
+  ProviderConfig,
+  SourceAlertRule,
+  UpsertSourceAlertRuleRequest,
+  TargetPreview,
 } from "./types"
 
 // Empty by default → same-origin: the browser calls /api and /ws on whatever
@@ -36,6 +42,16 @@ import {
 // For `pnpm dev` (dashboard and core on separate ports), set
 // NEXT_PUBLIC_API_URL=http://localhost:8001 in dashboard/.env.local.
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || ""
+
+/** fetch, but a network failure says what failed instead of the browser's "Failed to fetch". */
+async function reach(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch (err) {
+    if (err instanceof TypeError) throw new Error("Can't reach the Rota API. Check that the core service is running, then try again.")
+    throw err
+  }
+}
 
 class ApiClient {
   private baseUrl: string
@@ -78,7 +94,7 @@ class ApiClient {
     options: RequestInit = {}
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`
-    const response = await fetch(url, {
+    const response = await reach(url, {
       ...options,
       headers: {
         ...this.getHeaders(),
@@ -119,7 +135,7 @@ class ApiClient {
     return response
   }
 
-  async getAdminInfo(): Promise<{ username: string }> {
+  async getAdminInfo(): Promise<{ username: string; env_managed?: boolean }> {
     return this.request("/api/v1/auth/me")
   }
 
@@ -243,7 +259,7 @@ class ApiClient {
     const params = new URLSearchParams({ format })
     if (status) params.append("status", status)
 
-    const response = await fetch(
+    const response = await reach(
       `${this.baseUrl}/api/v1/proxies/export?${params.toString()}`,
       {
         headers: this.getHeaders(),
@@ -300,7 +316,7 @@ class ApiClient {
       })
     }
 
-    const response = await fetch(
+    const response = await reach(
       `${this.baseUrl}/api/v1/logs/export?${searchParams.toString()}`,
       {
         headers: this.getHeaders(),
@@ -317,6 +333,10 @@ class ApiClient {
   // System Metrics
   async getSystemMetrics(): Promise<SystemMetrics> {
     return this.request<SystemMetrics>("/api/v1/metrics/system")
+  }
+
+  async getHealth(): Promise<HealthStatus> {
+    return this.request<HealthStatus>("/health")
   }
 
   // Settings
@@ -350,6 +370,15 @@ class ApiClient {
   }
 
   // ── Proxy Sources ─────────────────────────────────────────────────────────
+  async getProviders(): Promise<{ providers: ProviderInfo[] }> {
+    return this.request("/api/v1/providers")
+  }
+
+  // Public, no auth: usable directly as an <img> src. 404 when the provider has no logo.
+  providerLogoUrl(id: string): string {
+    return `${this.baseUrl}/api/v1/providers/${encodeURIComponent(id)}/logo`
+  }
+
   async getSources(): Promise<{ sources: ProxySource[] }> {
     return this.request("/api/v1/sources")
   }
@@ -368,6 +397,33 @@ class ApiClient {
 
   async fetchSourceNow(id: number): Promise<{ source: ProxySource; imported: number }> {
     return this.request(`/api/v1/sources/${id}/fetch`, { method: "POST" })
+  }
+
+  async refreshSourceBalance(id: number): Promise<ProxySource> {
+    return this.request(`/api/v1/sources/${id}/balance/refresh`, { method: "POST" })
+  }
+
+  async listSourceAlertRules(id: number): Promise<SourceAlertRule[]> {
+    return this.request(`/api/v1/sources/${id}/alert-rules`)
+  }
+
+  async upsertSourceAlertRule(id: number, meterKey: string, req: UpsertSourceAlertRuleRequest): Promise<SourceAlertRule> {
+    return this.request(`/api/v1/sources/${id}/alert-rules/${encodeURIComponent(meterKey)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    })
+  }
+
+  async deleteSourceAlertRule(id: number, meterKey: string): Promise<void> {
+    return this.request(`/api/v1/sources/${id}/alert-rules/${encodeURIComponent(meterKey)}`, { method: "DELETE" })
+  }
+
+  // target is Rota's client syntax without the user, e.g. "country-us-session-abc123".
+  async previewProviderTarget(providerId: string, config: ProviderConfig, target: string): Promise<TargetPreview> {
+    return this.request(`/api/v1/providers/${encodeURIComponent(providerId)}/preview`, {
+      method: "POST",
+      body: JSON.stringify({ config, target }),
+    })
   }
 
   async enrichGeo(): Promise<{ queued: number }> {
@@ -478,7 +534,7 @@ class ApiClient {
 
   // ── Pool Export ──────────────────────────────────────────────────────────
   async exportPool(poolId: number, format: "txt" | "csv" = "txt"): Promise<Blob> {
-    const response = await fetch(
+    const response = await reach(
       `${this.baseUrl}/api/v1/pools/${poolId}/export?format=${format}`,
       {
         headers: this.getHeaders(),

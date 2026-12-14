@@ -43,6 +43,8 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 		"status":  "healthy",
 		"version": version.Version,
 		"uptime":  int(time.Since(startTime).Seconds()),
+		// timescale tells the dashboard whether compression settings apply.
+		"timescale": h.db.HasTimescale(),
 	}
 
 	h.jsonResponse(w, http.StatusOK, response)

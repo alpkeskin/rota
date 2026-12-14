@@ -2,8 +2,12 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,30 +15,34 @@ import (
 
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
-	"golang.org/x/crypto/bcrypt"
 )
-
-// bcryptCompare is a thin wrapper so the hot-path resolve() doesn't need a DB call.
-func bcryptCompare(hash, password string) error {
-	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
-}
 
 // userChainKey is the context key that carries the resolved *PoolChain.
 type userChainKey struct{}
 
+type targetKey struct{}
+
+// TargetContextKey holds the providers.Target parsed from the proxy username.
+var TargetContextKey = targetKey{}
+
+// TargetFrom returns the request's target, or a zero Target.
+func TargetFrom(ctx context.Context) providers.Target {
+	t, _ := ctx.Value(TargetContextKey).(providers.Target)
+	return t
+}
+
 // UserChainContextKey is exported for use in the handler.
 var UserChainContextKey = userChainKey{}
 
-// userEntry caches a resolved PoolChain and the verified password hash for a user.
-// This avoids bcrypt on every request — bcrypt only runs on first auth or after TTL expiry.
+// userEntry caches a resolved PoolChain and a digest of the password bcrypt
+// accepted, so bcrypt only runs on first auth or after TTL expiry.
 type userEntry struct {
 	chain     *PoolChain
 	expiresAt time.Time
-	// passwordHash is the bcrypt hash we verified against. If the user changes their
-	// password the hash changes, causing a cache miss on next TTL expiry.
-	verifiedPwHash string
+	pwDigest  [32]byte // sha256 of the verified password; never stored outside memory
 }
 
 // UserAuthMiddleware resolves Proxy-Authorization credentials against proxy_users.
@@ -59,6 +67,13 @@ type UserAuthMiddleware struct {
 	// no-credentials path to decide whether an unauthenticated request may pass.
 	usersConfigured   bool
 	usersCheckedUntil time.Time
+
+	limits *userLimiter // requests_per_minute per user
+
+	// selectors: pool id -> the selector every chain on that pool shares, so
+	// a pool is read once per refresh rather than once per user.
+	selMu     sync.Mutex
+	selectors map[int]*PoolSelector
 }
 
 // NewUserAuthMiddleware creates the middleware.
@@ -78,6 +93,8 @@ func NewUserAuthMiddleware(
 		rotSettings: rotSettings,
 		logger:      log,
 		cache:       make(map[string]userEntry),
+		selectors:   make(map[int]*PoolSelector),
+		limits:      newUserLimiter(),
 	}
 	// background goroutine: refresh all cached chains every 30s
 	go m.refreshLoop()
@@ -107,7 +124,11 @@ func (m *UserAuthMiddleware) HandleRequest(req *http.Request) (*http.Request, *h
 		return req, nil
 	}
 
-	chain, err := m.resolve(req.Context(), username, password)
+	chain, target, err := m.resolveTarget(req.Context(), username, password)
+	var bad *providers.TargetSyntaxError
+	if errors.As(err, &bad) {
+		return req, badRequest(bad.Error())
+	}
 	if err != nil {
 		m.logger.Warn("user auth failed", "username", username, "err", err)
 		// Credentials were supplied but didn't match a proxy_user. Fall back to
@@ -125,8 +146,15 @@ func (m *UserAuthMiddleware) HandleRequest(req *http.Request) (*http.Request, *h
 		return req, unauthorized()
 	}
 
+	if ok, retry := m.limits.allow(chain.user, chain.rpm, time.Now()); !ok {
+		return req, tooManyForUser(chain.rpm, retry)
+	}
+
 	// Attach chain to context and strip the Proxy-Authorization header
 	newCtx := context.WithValue(req.Context(), UserChainContextKey, chain)
+	if !target.IsZero() {
+		newCtx = context.WithValue(newCtx, TargetContextKey, target)
+	}
 	req = req.WithContext(newCtx)
 	req.Header.Del("Proxy-Authorization")
 	return req, nil
@@ -137,11 +165,36 @@ func (m *UserAuthMiddleware) HandleConnect(req *http.Request) (*http.Request, *h
 	return m.HandleRequest(req)
 }
 
+// resolveTarget authenticates a proxy-auth username that may carry a target
+// ("alice-country-us-session-a1"). The base user is tried first so targeted
+// requests hit the per-user cache; the full string is tried next, so users
+// named before v3 (e.g. "old-city-x") keep working. The error is a
+// *providers.TargetSyntaxError only when the target is malformed and no user
+// has that exact name.
+func (m *UserAuthMiddleware) resolveTarget(ctx context.Context, username, password string) (*PoolChain, providers.Target, error) {
+	base, t, perr := providers.ParseTargetUsername(username)
+	if base == username && perr == nil {
+		chain, err := m.resolve(ctx, username, password)
+		return chain, providers.Target{}, err
+	}
+	if perr == nil {
+		if chain, err := m.resolve(ctx, base, password); err == nil {
+			return chain, t, nil
+		}
+	}
+	chain, err := m.resolve(ctx, username, password)
+	if err == nil {
+		return chain, providers.Target{}, nil
+	}
+	if perr != nil {
+		return nil, providers.Target{}, perr
+	}
+	return nil, providers.Target{}, err
+}
+
 // resolve authenticates the user and returns a warm PoolChain.
-// bcrypt is only called on first auth or after the cache TTL expires (60s).
-// On cache hits the incoming password is compared directly against the cached
-// bcrypt hash using bcrypt.CompareHashAndPassword — but this only happens once
-// per 60-second window, not on every request.
+// bcrypt is only called on first auth or after the cache TTL expires (60s);
+// cache hits compare a sha256 digest in constant time.
 func (m *UserAuthMiddleware) resolve(ctx context.Context, username, password string) (*PoolChain, error) {
 	now := time.Now()
 
@@ -151,11 +204,8 @@ func (m *UserAuthMiddleware) resolve(ctx context.Context, username, password str
 	m.mu.RUnlock()
 
 	if hit && now.Before(entry.expiresAt) {
-		// Verify password against the cached hash — no DB round-trip, no new bcrypt work.
-		// bcrypt.CompareHashAndPassword is still ~30ms but we avoid the DB SELECT.
-		// For even higher throughput, consider storing a fast HMAC of password+secret
-		// instead — but bcrypt cache is sufficient for most workloads.
-		if err := bcryptCompare(entry.verifiedPwHash, password); err != nil {
+		digest := sha256.Sum256([]byte(password))
+		if subtle.ConstantTimeCompare(digest[:], entry.pwDigest[:]) != 1 {
 			return nil, fmt.Errorf("invalid credentials")
 		}
 		return entry.chain, nil
@@ -174,9 +224,9 @@ func (m *UserAuthMiddleware) resolve(ctx context.Context, username, password str
 
 	m.mu.Lock()
 	m.cache[username] = userEntry{
-		chain:          chain,
-		expiresAt:      now.Add(60 * time.Second),
-		verifiedPwHash: user.PasswordHash,
+		chain:     chain,
+		expiresAt: now.Add(60 * time.Second),
+		pwDigest:  sha256.Sum256([]byte(password)),
 	}
 	m.mu.Unlock()
 
@@ -212,9 +262,34 @@ func (m *UserAuthMiddleware) buildChain(ctx context.Context, user *models.ProxyU
 		maxRetry = 5
 	}
 
-	chain := NewPoolChain(m.db, pools, maxRetry, m.logger)
-	chain.Refresh(ctx)
+	selectors := make([]*PoolSelector, 0, len(pools))
+	for _, p := range pools {
+		sel, fresh := m.sharedSelector(p)
+		if fresh {
+			if err := sel.Refresh(ctx); err != nil {
+				m.logger.Warn("pool selector refresh failed", "pool_id", p.ID, "error", err)
+			}
+		}
+		selectors = append(selectors, sel)
+	}
+	chain := newPoolChain(selectors, maxRetry, user.ID, m.logger)
+	chain.user, chain.rpm = user.Username, user.RequestsPerMinute
 	return chain, nil
+}
+
+// sharedSelector returns the selector for pool p, shared by all chains. A
+// pool whose rotation settings changed gets a new one (chains built before
+// keep the old one until their cache entry expires); fresh reports a new,
+// not yet loaded selector.
+func (m *UserAuthMiddleware) sharedSelector(p models.ProxyPool) (sel *PoolSelector, fresh bool) {
+	m.selMu.Lock()
+	defer m.selMu.Unlock()
+	if s, ok := m.selectors[p.ID]; ok && s.sameSettings(p) {
+		return s, false
+	}
+	s := NewPoolSelector(m.db, p)
+	m.selectors[p.ID] = s
+	return s, true
 }
 
 // hasProxyUsers reports whether any proxy_users are configured, with a 30s TTL
@@ -276,12 +351,43 @@ func (m *UserAuthMiddleware) refreshLoop() {
 			m.mu.Unlock()
 		}
 
-		// Refresh chains still in use so new proxies become available.
-		for _, entry := range live {
-			entry.chain.Refresh(ctx)
-		}
+		// Refresh pools still in use so new proxies become available.
+		m.refreshSelectors(ctx, live)
 		cancel()
 	}
+}
+
+// refreshLive refreshes the selectors of every unexpired cached chain once and
+// returns how many it refreshed.
+func (m *UserAuthMiddleware) refreshLive(ctx context.Context) int {
+	now := time.Now()
+	m.mu.RLock()
+	live := make([]userEntry, 0, len(m.cache))
+	for _, v := range m.cache {
+		if now.Before(v.expiresAt) {
+			live = append(live, v)
+		}
+	}
+	m.mu.RUnlock()
+	return m.refreshSelectors(ctx, live)
+}
+
+// refreshSelectors refreshes each selector used by entries once, however many
+// chains share it, and returns how many it refreshed.
+func (m *UserAuthMiddleware) refreshSelectors(ctx context.Context, entries []userEntry) int {
+	seen := map[*PoolSelector]bool{}
+	for _, e := range entries {
+		for _, sel := range e.chain.selectors {
+			if seen[sel] {
+				continue
+			}
+			seen[sel] = true
+			if err := sel.Refresh(ctx); err != nil {
+				m.logger.Warn("pool selector refresh failed", "pool_id", sel.poolID, "error", err)
+			}
+		}
+	}
+	return len(seen)
 }
 
 // InvalidateUser removes a user's cached chain (call after user is updated/deleted).
@@ -309,6 +415,20 @@ func parseProxyAuth(req *http.Request) (string, string, bool) {
 		return "", "", false
 	}
 	return parts[0], parts[1], true
+}
+
+// badRequest builds a plain-text 400, for a malformed target in the proxy
+// username (not 407, so clients don't retry with credentials).
+func badRequest(msg string) *http.Response {
+	resp := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(msg + "\n")),
+	}
+	resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	return resp
 }
 
 // unauthorized builds a 407 response (standalone, no receiver needed).

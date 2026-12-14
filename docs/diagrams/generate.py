@@ -103,7 +103,7 @@ def architecture(variant):
     slug = "architecture" + ("-dark" if variant == "dark" else "")
     s = f'''    <svg viewBox="0 0 1000 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="{slug}-title {slug}-desc">
       <title id="{slug}-title">Rota in production</title>
-      <desc id="{slug}-desc">Architecture diagram: an admin browser reaches Caddy, which serves the dashboard and forwards API and WebSocket calls to the Go core; the core stores state in TimescaleDB, and the same core accepts client traffic on port 8000 and rotates it through the upstream proxy pool.</desc>
+      <desc id="{slug}-desc">Architecture diagram: an admin browser reaches Caddy, which serves the dashboard and forwards API and WebSocket calls to the Go core; the core stores state in PostgreSQL (TimescaleDB optional) and imports proxies from provider APIs such as Byteful or plain lists; the same core accepts client traffic on port 8000 and rotates it through those upstream proxies.</desc>
 {defs(t)}
 
         <rect width="100%" height="100%" fill="{t['paper']}"/>
@@ -120,6 +120,7 @@ def architecture(variant):
         <line x1="632" y1="268" x2="728" y2="268" stroke="{t['muted']}" stroke-width="1.2" marker-end="url(#arrow)"/>
         <path d="M 168,424 H 504 Q 512,424 512,416 V 304" fill="none" stroke="{t['muted']}" stroke-width="1.2" marker-end="url(#arrow)"/>
         <path d="M 568,304 V 416 Q 568,424 576,424 H 728" fill="none" stroke="{t['accent']}" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <path d="M 768,392 V 368 Q 768,360 760,360 H 624 Q 616,360 616,352 V 304" fill="none" stroke="{t['muted']}" stroke-width="1.2" marker-end="url(#arrow)"/>
 
         <!-- Arrow labels -->
 '''
@@ -129,14 +130,15 @@ def architecture(variant):
     s += label(t, 664, 248, 32, "SQL")
     s += label(t, 300, 404, 112, ":8000 · USER:PASS")
     s += label(t, 624, 404, 48, "ROTATE", t["accent"])
+    s += label(t, 656, 340, 64, "IMPORT")
     s += "\n        <!-- Nodes -->\n"
     s += node(t, 40, 232, 128, 64, "input", "EXT", "Admin browser", "dashboard · :80 / :443")
     s += node(t, 240, 232, 144, 64, "ext", "EDGE", "Caddy", "one origin · auto-HTTPS")
     s += node(t, 456, 112, 176, 64, "backend", "UI", "Dashboard", "Next.js · same-origin")
     s += node(t, 456, 232, 176, 72, "focal", "GO", "Rota core", "API :8001 · proxy :8000")
-    s += node(t, 728, 232, 160, 72, "store", "DB", "TimescaleDB", "proxies · pools · requests")
+    s += node(t, 728, 232, 160, 72, "store", "DB", "PostgreSQL", "TimescaleDB optional")
     s += node(t, 40, 392, 128, 64, "input", "EXT", "Your clients", "curl · scrapers · bots")
-    s += node(t, 728, 392, 160, 64, "ext", "POOL", "Upstream proxies", "HTTP · SOCKS4 · SOCKS5")
+    s += node(t, 728, 392, 160, 64, "ext", "POOL", "Upstream proxies", "Byteful · lists · manual")
     # legend
     ly = 484
     s += f'''

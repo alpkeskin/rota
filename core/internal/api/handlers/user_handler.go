@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/providers"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 	"github.com/go-chi/chi/v5"
@@ -17,6 +19,8 @@ type UserHandler struct {
 	userRepo *repository.UserRepository
 	poolRepo *repository.PoolRepository
 	logger   *logger.Logger
+	// forget drops a user's cached proxy auth so edits apply at once; may be nil.
+	forget func(username string)
 }
 
 // NewUserHandler creates a new UserHandler
@@ -24,8 +28,9 @@ func NewUserHandler(
 	userRepo *repository.UserRepository,
 	poolRepo *repository.PoolRepository,
 	log *logger.Logger,
+	forget func(username string),
 ) *UserHandler {
-	return &UserHandler{userRepo: userRepo, poolRepo: poolRepo, logger: log}
+	return &UserHandler{userRepo: userRepo, poolRepo: poolRepo, logger: log, forget: forget}
 }
 
 // List returns all proxy users
@@ -65,6 +70,10 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"username and password are required"}`, http.StatusBadRequest)
 		return
 	}
+	if key := providers.TargetSegmentKey(req.Username); key != "" {
+		http.Error(w, `{"error":"username may not contain -`+key+`-: it is reserved for residential targeting"}`, http.StatusBadRequest)
+		return
+	}
 	if req.MaxRetries <= 0 {
 		req.MaxRetries = 5
 	}
@@ -95,6 +104,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"user not found or update failed"}`, http.StatusNotFound)
 		return
 	}
+	h.forgetUser(u.Username)
 	writeJSON(w, http.StatusOK, u)
 }
 
@@ -105,11 +115,21 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
 		return
 	}
+	u, _ := h.userRepo.GetByID(r.Context(), id)
 	if err := h.userRepo.Delete(r.Context(), id); err != nil {
 		http.Error(w, `{"error":"failed to delete user"}`, http.StatusInternalServerError)
 		return
 	}
+	if u != nil {
+		h.forgetUser(u.Username)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *UserHandler) forgetUser(username string) {
+	if h.forget != nil {
+		h.forget(username)
+	}
 }
 
 // ExportWorkingProxies exports working proxies for a specific pool using user credentials supplied via URL query.
@@ -164,6 +184,12 @@ func (h *UserHandler) ExportWorkingProxies(w http.ResponseWriter, r *http.Reques
 		poolID = *user.MainPoolID
 	}
 
+	// The export carries upstream credentials: only the user's own pools.
+	if !(user.MainPoolID != nil && *user.MainPoolID == poolID) && !slices.Contains(user.FallbackPoolIDs, poolID) {
+		http.Error(w, `{"error":"pool is not assigned to this user"}`, http.StatusForbidden)
+		return
+	}
+
 	countParam := r.URL.Query().Get("count")
 	if countParam == "" {
 		countParam = r.URL.Query().Get("limit")
@@ -213,5 +239,6 @@ func (h *UserHandler) ExportWorkingProxies(w http.ResponseWriter, r *http.Reques
 		fmt.Fprintln(w, line)
 	}
 }
+
 
 

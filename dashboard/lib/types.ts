@@ -214,16 +214,73 @@ export interface ProxyTestResult {
 }
 
 // ── Proxy Sources ──────────────────────────────────────────────────────────
-// Provider-backed sources (core/internal/providers). Secrets come back masked.
-export type SourceProvider = "byteful"
+// Provider-backed sources (core/internal/providers). The backend describes
+// each provider's config fields; secrets come back masked.
+export type SourceProvider = string
 
-export interface BytefulConfig {
-  public_key: string
-  private_key: string
-  proxy_types: ("isp" | "datacenter" | "residential")[]
-  protocol?: "http" | "socks5"
-  country?: string
+export type ProviderFieldType = "text" | "secret" | "select" | "multiselect" | "country" | "number" | "bool"
+
+export interface ProviderField {
+  key: string
+  label: string
+  type: ProviderFieldType
+  required: boolean
+  options?: { value: string; label: string }[]
+  default?: unknown
+  help?: string
 }
+
+export interface ProviderInfo {
+  id: string
+  name: string
+  description: string
+  website: string
+  promo?: string
+  sponsor: boolean
+  // What the provider supports, computed by the backend: "targeting",
+  // "balance", "preview".
+  capabilities: string[]
+  fields: ProviderField[]
+}
+
+// One balance figure a provider reports. The UI renders by kind, never by key.
+export interface Meter {
+  key: string
+  label: string
+  kind: "money" | "bytes" | "count" | "date"
+  value?: number // money in minor units; bytes; count
+  limit?: number
+  currency?: string // ISO 4217; empty = unknown
+  date?: string // for "date", e.g. plan expiry
+}
+
+export interface SourceAlertRule {
+  id: number
+  source_id: number
+  meter_key: string
+  below: number // meter unit; days left for date meters
+  enabled: boolean
+  webhook_url: string
+  webhook_method: "POST" | "GET"
+  cooldown_minutes: number
+  last_fired_at?: string
+}
+
+export interface UpsertSourceAlertRuleRequest {
+  enabled: boolean
+  below: number
+  webhook_url: string
+  webhook_method?: "POST" | "GET"
+  cooldown_minutes?: number
+}
+
+export interface TargetPreview {
+  address: string
+  username: string
+  password: string // masked by the API
+}
+
+export type ProviderConfig = Record<string, unknown>
 
 export interface ProxySource {
   id: number
@@ -231,7 +288,7 @@ export interface ProxySource {
   url: string
   protocol: "http" | "https" | "socks4" | "socks4a" | "socks5"
   provider?: SourceProvider
-  provider_config?: BytefulConfig
+  provider_config?: ProviderConfig
   enabled: boolean
   interval_minutes: number
   last_fetched_at?: string
@@ -240,6 +297,9 @@ export interface ProxySource {
   last_error?: string
   cleanup_enabled: boolean
   cleanup_days: number
+  balance?: Meter[]           // last good balance (providers with "balance")
+  balance_checked_at?: string
+  balance_error?: string      // the latest check failed; balance is the previous one
   created_at: string
   updated_at: string
 }
@@ -249,7 +309,7 @@ export interface CreateSourceRequest {
   url: string
   protocol: "http" | "https" | "socks4" | "socks4a" | "socks5"
   provider?: SourceProvider
-  provider_config?: BytefulConfig
+  provider_config?: ProviderConfig
   enabled: boolean
   interval_minutes: number
   cleanup_enabled?: boolean
@@ -260,7 +320,7 @@ export interface UpdateSourceRequest {
   name?: string
   url?: string
   protocol?: string
-  provider_config?: BytefulConfig // empty or masked keys keep the stored ones
+  provider_config?: ProviderConfig // empty or masked keys keep the stored ones
   enabled?: boolean
   interval_minutes?: number
   cleanup_enabled?: boolean
@@ -289,8 +349,16 @@ export interface ProxyPool {
   geo_filters?: GeoFilter[]
   isp_filters?: string[]
   tag_filters?: string[]
+  default_target?: PoolTarget
   created_at: string
   updated_at: string
+}
+
+// A pool's default residential target; client targets override it per field.
+export interface PoolTarget {
+  country?: string
+  city?: string
+  sticky_minutes?: number // 0/absent = new exit per request
 }
 
 export interface PoolAlertRule {
@@ -389,6 +457,7 @@ export interface ProxyUser {
   username: string
   enabled: boolean
   allow_working_proxies_export?: boolean
+  allow_mcp?: boolean
   main_pool_id?: number
   main_pool_name?: string
   fallback_pool_ids: number[]
@@ -403,6 +472,7 @@ export interface CreateProxyUserRequest {
   password: string
   enabled: boolean
   allow_working_proxies_export?: boolean
+  allow_mcp?: boolean
   main_pool_id?: number | null
   fallback_pool_ids: number[]
   max_retries: number
@@ -413,6 +483,7 @@ export interface UpdateProxyUserRequest {
   password?: string
   enabled?: boolean
   allow_working_proxies_export?: boolean
+  allow_mcp?: boolean
   main_pool_id?: number | null
   fallback_pool_ids?: number[]
   max_retries?: number
@@ -436,6 +507,7 @@ export interface CreatePoolRequest {
   auto_sync: boolean
   sync_mode?: "auto" | "manual"
   enabled: boolean
+  default_target?: PoolTarget | null // null clears it on update
 }
 
 export interface ProxyWithTags {
@@ -448,4 +520,12 @@ export interface ProxyWithTags {
   country_name?: string
   city_name?: string
   isp?: string
+}
+
+// GET /health (public). timescale=false means plain PostgreSQL: no compression.
+export interface HealthStatus {
+  status: string
+  version: string
+  uptime: number
+  timescale: boolean
 }

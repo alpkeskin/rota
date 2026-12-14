@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,20 +19,29 @@ type AuthHandler struct {
 	settingsRepo *repository.SettingsRepository
 	adminRepo    *repository.AdminRepository
 	logger       *logger.Logger
-	jwtSecret    []byte
+	key          *SigningKey
+	// newSecret returns a fresh signing secret (persisted where possible);
+	// nil disables rotation.
+	newSecret func(context.Context) (string, error)
+	// envManaged: ROTA_ADMIN_PASSWORD is set and overrides the stored
+	// credentials on every boot, so dashboard changes do not persist.
+	envManaged bool
 }
 
 // NewAuthHandler creates a new AuthHandler
-func NewAuthHandler(settingsRepo *repository.SettingsRepository, adminRepo *repository.AdminRepository, log *logger.Logger, jwtSecret, _, _ string) *AuthHandler {
+func NewAuthHandler(settingsRepo *repository.SettingsRepository, adminRepo *repository.AdminRepository, log *logger.Logger, key *SigningKey, newSecret func(context.Context) (string, error), envManaged bool) *AuthHandler {
 	return &AuthHandler{
+		envManaged:   envManaged,
 		settingsRepo: settingsRepo,
 		adminRepo:    adminRepo,
 		logger:       log,
-		jwtSecret:    []byte(jwtSecret),
+		key:          key,
+		newSecret:    newSecret,
 	}
 }
 
 // Login handles user login for dashboard/API access
+//
 //	@Summary		User login
 //	@Description	Authenticate user and receive JWT token
 //	@Tags			auth
@@ -116,6 +126,16 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Rotate the signing key so tokens issued before the change (possibly
+	// stolen) stop working; this session gets a fresh one below.
+	if h.newSecret != nil {
+		if secret, err := h.newSecret(r.Context()); err != nil {
+			h.logger.Warn("password changed but signing key rotation failed; old sessions stay valid", "error", err)
+		} else {
+			h.key.Set(secret)
+		}
+	}
+
 	// Issue a new token with updated username
 	token, err := h.generateToken(newUsername)
 	if err != nil {
@@ -138,7 +158,7 @@ func (h *AuthHandler) GetAdminInfo(w http.ResponseWriter, r *http.Request) {
 		h.errorResponse(w, http.StatusInternalServerError, "Failed to get admin info")
 		return
 	}
-	h.jsonResponse(w, http.StatusOK, map[string]string{"username": username})
+	h.jsonResponse(w, http.StatusOK, map[string]any{"username": username, "env_managed": h.envManaged})
 }
 
 // usernameFromRequest extracts the username from the JWT Bearer token
@@ -154,7 +174,7 @@ func (h *AuthHandler) usernameFromRequest(r *http.Request) (string, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, jwt.ErrSignatureInvalid
 		}
-		return h.jwtSecret, nil
+		return h.key.Get(), nil
 	})
 	if err != nil || !token.Valid {
 		return "", fmt.Errorf("invalid token")
@@ -176,7 +196,7 @@ func (h *AuthHandler) generateToken(username string) (string, error) {
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(h.jwtSecret)
+	return token.SignedString(h.key.Get())
 }
 
 // jsonResponse sends a JSON response

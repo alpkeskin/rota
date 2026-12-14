@@ -118,3 +118,41 @@ func (r *AdminRepository) ChangeUsername(ctx context.Context, oldUsername, newUs
 	)
 	return err
 }
+
+// ResetFromEnv makes the admin account match explicitly configured env
+// credentials, so a lost password can be recovered by setting
+// ROTA_ADMIN_PASSWORD and restarting. The table holds one admin: its username
+// is set too, which also covers an account renamed in the dashboard. Returns
+// changed=false when the stored credentials already match or no admin exists
+// yet (Seed creates it).
+func (r *AdminRepository) ResetFromEnv(ctx context.Context, username, password string) (changed bool, err error) {
+	var current, hash string
+	err = r.db.Pool.QueryRow(ctx,
+		`SELECT username, password_hash FROM admin_credentials ORDER BY created_at LIMIT 1`,
+	).Scan(&current, &hash)
+	if err == pgx.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load admin: %w", err)
+	}
+
+	samePass := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+	if current == username && samePass {
+		return false, nil
+	}
+	if !samePass {
+		h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			return false, fmt.Errorf("hash password: %w", err)
+		}
+		hash = string(h)
+	}
+	if _, err := r.db.Pool.Exec(ctx,
+		`UPDATE admin_credentials SET username = $1, password_hash = $2, updated_at = NOW() WHERE username = $3`,
+		username, hash, current,
+	); err != nil {
+		return false, fmt.Errorf("reset admin: %w", err)
+	}
+	return true, nil
+}

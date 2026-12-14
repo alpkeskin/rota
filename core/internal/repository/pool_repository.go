@@ -32,7 +32,7 @@ const poolColumns = `
 	pp.rotation_method, pp.stick_count,
 	pp.health_check_url, pp.health_check_cron, pp.health_check_enabled,
 	pp.auto_sync, COALESCE(pp.sync_mode,'auto') AS sync_mode, pp.enabled,
-	pp.created_at, pp.updated_at
+	pp.created_at, pp.updated_at, pp.default_target
 `
 
 // scanPool scans the pool columns (without aggregates)
@@ -45,7 +45,7 @@ func scanPool(row interface {
 		&pool.RotationMethod, &pool.StickCount,
 		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 	)
 }
 
@@ -78,7 +78,7 @@ func (r *PoolRepository) List(ctx context.Context) ([]models.ProxyPool, error) {
 			&pool.RotationMethod, &pool.StickCount,
 			&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 			&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-			&pool.CreatedAt, &pool.UpdatedAt,
+			&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 			&pool.TotalProxies, &pool.ActiveProxies, &pool.FailedProxies,
 		)
 		if err != nil {
@@ -113,7 +113,7 @@ func (r *PoolRepository) GetByID(ctx context.Context, id int) (*models.ProxyPool
 		&pool.RotationMethod, &pool.StickCount,
 		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 		&pool.TotalProxies, &pool.ActiveProxies, &pool.FailedProxies,
 	)
 	if err == pgx.ErrNoRows {
@@ -131,11 +131,11 @@ func (r *PoolRepository) Create(ctx context.Context, req models.CreatePoolReques
 		INSERT INTO proxy_pools
 			(name, description, country_code, region_name, city_name,
 			 rotation_method, stick_count, health_check_url, health_check_cron,
-			 health_check_enabled, auto_sync, sync_mode, enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+			 health_check_enabled, auto_sync, sync_mode, enabled, default_target)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING id, name, description, country_code, region_name, city_name,
 		          rotation_method, stick_count, health_check_url, health_check_cron,
-		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at
+		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at, default_target
 	`
 	hcURL := req.HealthCheckURL
 	if hcURL == "" {
@@ -155,18 +155,13 @@ func (r *PoolRepository) Create(ctx context.Context, req models.CreatePoolReques
 	}
 
 	var pool models.ProxyPool
-	err := r.db.Pool.QueryRow(ctx, query,
+	row := r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.Description, req.CountryCode, req.RegionName, req.CityName,
 		req.RotationMethod, sc, hcURL, hcCron,
-		req.HealthCheckEnabled, req.AutoSync, syncMode, req.Enabled,
-	).Scan(
-		&pool.ID, &pool.Name, &pool.Description,
-		&pool.CountryCode, &pool.RegionName, &pool.CityName,
-		&pool.RotationMethod, &pool.StickCount,
-		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
-		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		req.HealthCheckEnabled, req.AutoSync, syncMode, req.Enabled, req.DefaultTarget,
 	)
+	var err error
+	err = scanPool(row, &pool)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create pool: %w", err)
 	}
@@ -190,25 +185,21 @@ func (r *PoolRepository) Update(ctx context.Context, id int, req models.UpdatePo
 			auto_sync           = COALESCE($11, auto_sync),
 			sync_mode           = CASE WHEN $12 <> '' THEN $12 ELSE sync_mode END,
 			enabled             = COALESCE($13, enabled),
+			default_target      = $15,
 			updated_at          = NOW()
 		WHERE id = $14
 		RETURNING id, name, description, country_code, region_name, city_name,
 		          rotation_method, stick_count, health_check_url, health_check_cron,
-		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at
+		          health_check_enabled, auto_sync, COALESCE(sync_mode,'auto'), enabled, created_at, updated_at, default_target
 	`
 	var pool models.ProxyPool
-	err := r.db.Pool.QueryRow(ctx, query,
+	row := r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.Description, req.CountryCode, req.RegionName, req.CityName,
 		req.RotationMethod, req.StickCount, req.HealthCheckURL, req.HealthCheckCron,
-		req.HealthCheckEnabled, req.AutoSync, req.SyncMode, req.Enabled, id,
-	).Scan(
-		&pool.ID, &pool.Name, &pool.Description,
-		&pool.CountryCode, &pool.RegionName, &pool.CityName,
-		&pool.RotationMethod, &pool.StickCount,
-		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
-		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		req.HealthCheckEnabled, req.AutoSync, req.SyncMode, req.Enabled, id, req.DefaultTarget,
 	)
+	var err error
+	err = scanPool(row, &pool)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
@@ -329,33 +320,6 @@ func (r *PoolRepository) AddProxies(ctx context.Context, poolID int, proxyIDs []
 	return nil
 }
 
-// rebuildMembership atomically replaces a pool's membership with the given
-// proxy IDs inside a single transaction. Running the clear + insert together
-// means concurrent readers (e.g. the List/GetByID count queries or the alert
-// watcher) never observe a half-cleared pool, which previously caused
-// transient wrong proxy counts (issue #34). The FK-safe INSERT ... SELECT also
-// prevents the delete/insert race with ProxyCleanupService (issue #39).
-func (r *PoolRepository) rebuildMembership(ctx context.Context, poolID int, ids []int) error {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin sync tx: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op after successful commit
-
-	if _, err := tx.Exec(ctx, `DELETE FROM pool_proxies WHERE pool_id = $1`, poolID); err != nil {
-		return fmt.Errorf("failed to clear pool membership: %w", err)
-	}
-	if len(ids) > 0 {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO pool_proxies (pool_id, proxy_id)
-			SELECT $1, id FROM proxies WHERE id = ANY($2)
-			ON CONFLICT DO NOTHING`, poolID, ids); err != nil {
-			return fmt.Errorf("failed to insert pool membership: %w", err)
-		}
-	}
-	return tx.Commit(ctx)
-}
-
 // RemoveProxies removes specific proxy IDs from a pool
 func (r *PoolRepository) RemoveProxies(ctx context.Context, poolID int, proxyIDs []int) error {
 	if len(proxyIDs) == 0 {
@@ -396,7 +360,7 @@ func (r *PoolRepository) GetGeoFilters(ctx context.Context, poolID int) ([]model
 
 // SetGeoFilters replaces all geo filters for a pool atomically.
 // The delete + inserts run in one transaction so a mid-loop failure never
-// leaves the pool with partial/empty filters (see rebuildMembership pattern).
+// leaves the pool with partial/empty filters.
 func (r *PoolRepository) SetGeoFilters(ctx context.Context, poolID int, filters []models.GeoFilter) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
@@ -415,70 +379,6 @@ func (r *PoolRepository) SetGeoFilters(ctx context.Context, poolID int, filters 
 		}
 	}
 	return tx.Commit(ctx)
-}
-
-// SyncPoolByGeo rebuilds pool membership based on geo filters (pool_geo_filters table + legacy single filter)
-func (r *PoolRepository) SyncPoolByGeo(ctx context.Context, pool models.ProxyPool) (int, error) {
-	// Prefer multi-filters from pool_geo_filters table
-	filters, err := r.GetGeoFilters(ctx, pool.ID)
-	if err != nil {
-		return 0, err
-	}
-
-	// Fall back to legacy single country/city on pool row
-	if len(filters) == 0 && pool.CountryCode != nil && *pool.CountryCode != "" {
-		filters = []models.GeoFilter{{CountryCode: *pool.CountryCode}}
-		if pool.CityName != nil {
-			filters[0].CityName = *pool.CityName
-		}
-	}
-
-	if len(filters) == 0 {
-		// No geo filters — nothing to sync
-		return 0, nil
-	}
-
-	// Collect proxy IDs matching ANY of the filters (OR logic)
-	idSet := make(map[int]bool)
-	for _, f := range filters {
-		var rows interface {
-			Next() bool
-			Scan(...interface{}) error
-			Close()
-		}
-		var qerr error
-		if f.CityName != "" {
-			rows, qerr = r.db.Pool.Query(ctx,
-				`SELECT id FROM proxies WHERE country_code=$1 AND city_name ILIKE $2`,
-				f.CountryCode, "%"+f.CityName+"%")
-		} else {
-			rows, qerr = r.db.Pool.Query(ctx,
-				`SELECT id FROM proxies WHERE country_code=$1`,
-				f.CountryCode)
-		}
-		if qerr != nil {
-			return 0, fmt.Errorf("geo query failed: %w", qerr)
-		}
-		for rows.Next() {
-			var id int
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return 0, err
-			}
-			idSet[id] = true
-		}
-		rows.Close()
-	}
-
-	ids := make([]int, 0, len(idSet))
-	for id := range idSet {
-		ids = append(ids, id)
-	}
-
-	if err := r.rebuildMembership(ctx, pool.ID, ids); err != nil {
-		return 0, err
-	}
-	return len(ids), nil
 }
 
 // GetCitiesByCountry returns city-level breakdown for a given country code
@@ -835,15 +735,7 @@ func (r *PoolRepository) SyncPoolByFilters(ctx context.Context, pool models.Prox
 		if err != nil {
 			return fmt.Errorf("filter query failed: %w", err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			idSet[id] = true
-		}
-		return nil
+		return scanIDs(rows, idSet)
 	}
 
 	// Geo filters (OR between filters)
@@ -869,18 +761,8 @@ func (r *PoolRepository) SyncPoolByFilters(ctx context.Context, pool models.Prox
 
 	// Tag filters (AND — proxy must have ALL specified tags)
 	if len(tagFilters) > 0 {
-		rows, err := r.db.Pool.Query(ctx,
-			`SELECT id FROM proxies WHERE tags @> $1::text[]`, tagFilters)
-		if err != nil {
-			return 0, nil, fmt.Errorf("tag filter query failed: %w", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			if err := rows.Scan(&id); err != nil {
-				return 0, nil, err
-			}
-			idSet[id] = true
+		if err := addIDs(`SELECT id FROM proxies WHERE tags @> $1::text[]`, tagFilters); err != nil {
+			return 0, nil, fmt.Errorf("tag filter: %w", err)
 		}
 	}
 
@@ -892,29 +774,66 @@ func (r *PoolRepository) SyncPoolByFilters(ctx context.Context, pool models.Prox
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to snapshot pool membership: %w", err)
 	}
-	for curRows.Next() {
-		var id int
-		if err := curRows.Scan(&id); err != nil {
-			curRows.Close()
-			return 0, nil, err
-		}
-		currentSet[id] = true
+	if err := scanIDs(curRows, currentSet); err != nil {
+		return 0, nil, fmt.Errorf("failed to snapshot pool membership: %w", err)
 	}
-	curRows.Close()
 
-	ids := make([]int, 0, len(idSet))
+	// Write only the difference: this runs every minute per auto-sync pool,
+	// and rewriting unchanged members churns the table.
 	newIDs := make([]int, 0)
 	for id := range idSet {
-		ids = append(ids, id)
 		if !currentSet[id] {
 			newIDs = append(newIDs, id)
 		}
 	}
-
-	if err := r.rebuildMembership(ctx, pool.ID, ids); err != nil {
-		return 0, nil, err
+	var gone []int
+	for id := range currentSet {
+		if !idSet[id] {
+			gone = append(gone, id)
+		}
 	}
-	return len(ids), newIDs, nil
+	if len(newIDs) > 0 || len(gone) > 0 {
+		tx, err := r.db.Pool.Begin(ctx)
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to begin sync tx: %w", err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck // no-op after successful commit
+		if _, err := tx.Exec(ctx, `DELETE FROM pool_proxies WHERE pool_id = $1 AND proxy_id = ANY($2)`, pool.ID, gone); err != nil {
+			return 0, nil, fmt.Errorf("failed to remove pool members: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO pool_proxies (pool_id, proxy_id)
+			SELECT $1, id FROM proxies WHERE id = ANY($2)
+			ON CONFLICT DO NOTHING`, pool.ID, newIDs); err != nil {
+			return 0, nil, fmt.Errorf("failed to add pool members: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return 0, nil, err
+		}
+	}
+	return len(idSet), newIDs, nil
+}
+
+// idRows is the part of pgx.Rows scanIDs reads.
+type idRows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+	Close()
+}
+
+// scanIDs adds every id in rows to set and closes rows. A read cut short
+// (rows.Err) is an error, so a caller never mistakes it for a smaller result.
+func scanIDs(rows idRows, set map[int]bool) error {
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		set[id] = true
+	}
+	return rows.Err()
 }
 
 // --- Alert Rules ---
@@ -1121,7 +1040,7 @@ func (r *PoolRepository) GetByName(ctx context.Context, name string) (*models.Pr
 		&pool.RotationMethod, &pool.StickCount,
 		&pool.HealthCheckURL, &pool.HealthCheckCron, &pool.HealthCheckEnabled,
 		&pool.AutoSync, &pool.SyncMode, &pool.Enabled,
-		&pool.CreatedAt, &pool.UpdatedAt,
+		&pool.CreatedAt, &pool.UpdatedAt, &pool.DefaultTarget,
 		&pool.TotalProxies, &pool.ActiveProxies, &pool.FailedProxies,
 	)
 	if err == pgx.ErrNoRows {

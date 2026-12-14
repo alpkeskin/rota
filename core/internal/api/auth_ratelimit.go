@@ -120,7 +120,7 @@ func (rl *authRateLimiter) Middleware() func(http.Handler) http.Handler {
 			rl.globalAttempts = filterAfter(rl.globalAttempts, cutoff1m)
 			rl.globalAttempts = append(rl.globalAttempts, now)
 
-			if len(rl.globalAttempts) > rl.globalMax {
+			if rl.globalMax > 0 && len(rl.globalAttempts) > rl.globalMax { // 0 = no global lockout (/mcp)
 				rl.globalLockUntil = now.Add(rl.globalLockout)
 				rl.log.Warn("auth global rate limit exceeded — engaging lockout",
 					"attempts_per_min", len(rl.globalAttempts),

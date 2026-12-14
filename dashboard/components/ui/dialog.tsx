@@ -46,10 +46,36 @@ function DialogOverlay({
   )
 }
 
+/** Our dialogs open from state, not a Radix Trigger, so Radix has nothing to
+ *  return focus to on close. Remember what was focused at open and go back to it. */
+function useReturnFocus({
+  onOpenAutoFocus,
+  onCloseAutoFocus,
+}: {
+  onOpenAutoFocus?: (e: Event) => void
+  onCloseAutoFocus?: (e: Event) => void
+}) {
+  const opener = React.useRef<HTMLElement | null>(null)
+  return {
+    onOpenAutoFocus: (e: Event) => {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      onOpenAutoFocus?.(e)
+    },
+    onCloseAutoFocus: (e: Event) => {
+      onCloseAutoFocus?.(e)
+      if (e.defaultPrevented || !opener.current?.isConnected) return
+      e.preventDefault()
+      opener.current.focus()
+    },
+  }
+}
+
 function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -64,6 +90,7 @@ function DialogContent({
           className
         )}
         {...props}
+        {...useReturnFocus({ onOpenAutoFocus, onCloseAutoFocus })}
       >
         {children}
         {showCloseButton && (
@@ -130,6 +157,7 @@ function DialogDescription({
 }
 
 export {
+  useReturnFocus,
   Dialog,
   DialogClose,
   DialogContent,

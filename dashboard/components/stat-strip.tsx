@@ -24,7 +24,7 @@ export function StatStrip({ stats, columns = 6 }: { stats: Stat[]; columns?: 3 |
   const cols = {
     3: "sm:grid-cols-3 xl:grid-cols-3",
     4: "sm:grid-cols-2 xl:grid-cols-4",
-    5: "sm:grid-cols-3 xl:grid-cols-5",
+    5: "sm:grid-cols-3 xl:grid-cols-5 [&>*:last-child]:col-span-2 xl:[&>*:last-child]:col-span-1",
     6: "sm:grid-cols-3 xl:grid-cols-6",
   }[columns]
   return (
@@ -37,7 +37,7 @@ export function StatStrip({ stats, columns = 6 }: { stats: Stat[]; columns?: 3 |
           <dd className={cn("num mt-1 text-[1.375rem] leading-none font-semibold", tones[s.tone ?? "default"])}>
             {s.value ?? "—"}
           </dd>
-          {s.hint && <p className="text-muted-foreground mt-1.5 text-[0.6875rem] leading-4">{s.hint}</p>}
+          {s.hint && <dd className="text-muted-foreground mt-1.5 text-[0.6875rem] leading-4">{s.hint}</dd>}
         </div>
       ))}
     </dl>

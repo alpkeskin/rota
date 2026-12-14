@@ -54,8 +54,10 @@ export function SplitBar({
       <dl className="text-muted-foreground mt-2 flex flex-wrap gap-x-5 gap-y-1">
         {segments.map((s, i) => (
           <div key={i} className="flex items-center gap-1.5">
-            <span className={cn("size-2 rounded-[2px]", fill[s.tone])} aria-hidden />
-            <dt>{s.label}</dt>
+            <dt className="flex items-center gap-1.5">
+              <span className={cn("size-2 rounded-[2px]", fill[s.tone])} aria-hidden />
+              {s.label}
+            </dt>
             <dd className="num text-foreground font-medium">{count(s.value)}</dd>
             {total > 0 && <dd className="num">{Math.round((s.value / total) * 100)}%</dd>}
           </div>

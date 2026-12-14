@@ -955,6 +955,56 @@
                 }
             }
         },
+        "/providers": {
+            "get": {
+                "description": "Providers that can back a proxy source, with the config fields the source form needs. Sponsors first.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "List proxy providers",
+                "responses": {
+                    "200": {
+                        "description": "{providers: [{id, name, description, website, promo, sponsor, capabilities, fields: [{key, label, type, required, options, default, help}]}]}. capabilities lists what the provider supports: targeting, balance, preview.",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/providers/{id}/logo": {
+            "get": {
+                "description": "Embedded SVG logo of a provider. Public (no token needed).",
+                "produces": [
+                    "image/svg+xml"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "Provider logo",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "SVG image"
+                    },
+                    "404": {
+                        "description": "Unknown provider"
+                    }
+                }
+            }
+        },
         "/sources/enrich-geo": {
             "post": {
                 "description": "Queue geo enrichment for all proxies without geo data. Returns the number of addresses placed in the queue; lookups run in the background.",
@@ -1314,6 +1364,270 @@
                                 }
                             }
                         }
+                    }
+                }
+            }
+        },
+        "/providers/{id}/preview": {
+            "post": {
+                "description": "Renders the upstream address, username and password a provider would dial for a residential target, before the source is saved. The stored password is always masked as ********. Only providers with the preview capability (the Custom gateway).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "Preview a residential target",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "description": "Provider ID"
+                    },
+                    {
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "config": {
+                                    "type": "object",
+                                    "additionalProperties": true,
+                                    "description": "The provider config, as in the source form"
+                                },
+                                "target": {
+                                    "type": "string",
+                                    "example": "country-us-session-abc123-ttl-30m"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "What would be dialed",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "address": {
+                                    "type": "string"
+                                },
+                                "username": {
+                                    "type": "string"
+                                },
+                                "password": {
+                                    "type": "string",
+                                    "description": "Masked"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid config, invalid target, or a target key this config doesn't support"
+                    },
+                    "404": {
+                        "description": "Unknown provider, or one without preview"
+                    }
+                }
+            }
+        },
+        "/sources/{id}/balance/refresh": {
+            "post": {
+                "description": "Reads the provider balance now (credit, traffic left, plan expiry). A provider error is stored as balance_error and the last good balance is kept; low-balance alert rules are checked after a successful read.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "Refresh a source's balance",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "integer",
+                        "description": "Source ID"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The source with balance, balance_checked_at and balance_error",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "balance": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/definitions/providers.Meter"
+                                    }
+                                },
+                                "balance_checked_at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                },
+                                "balance_error": {
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "The source's provider doesn't report a balance"
+                    },
+                    "404": {
+                        "description": "Source not found"
+                    }
+                }
+            }
+        },
+        "/sources/{id}/alert-rules": {
+            "get": {
+                "description": "Low-balance alert rules of a source, one per meter.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "List a source's low-balance alert rules",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "integer",
+                        "description": "Source ID"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Rules",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.SourceAlertRule"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Source not found"
+                    }
+                }
+            }
+        },
+        "/sources/{id}/alert-rules/{meter_key}": {
+            "put": {
+                "description": "Creates or replaces the rule for one meter. It fires when the meter drops below \"below\": same unit as the meter (money in minor units, bytes), days left for date meters. Telegram bot URLs get a sendMessage call. Defaults: webhook_method POST, cooldown_minutes 60.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sources"
+                ],
+                "summary": "Set a low-balance alert rule",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "integer",
+                        "description": "Source ID"
+                    },
+                    {
+                        "name": "meter_key",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "description": "Meter key, e.g. credit"
+                    },
+                    {
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.UpsertSourceAlertRuleRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The rule",
+                        "schema": {
+                            "$ref": "#/definitions/models.SourceAlertRule"
+                        }
+                    },
+                    "400": {
+                        "description": "below < 0, webhook_url not http(s), or webhook_method not POST/GET"
+                    },
+                    "404": {
+                        "description": "Source not found"
+                    }
+                }
+            },
+            "delete": {
+                "description": "Removes the rule for one meter.",
+                "tags": [
+                    "sources"
+                ],
+                "summary": "Delete a low-balance alert rule",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "integer",
+                        "description": "Source ID"
+                    },
+                    {
+                        "name": "meter_key",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "description": "Meter key, e.g. credit"
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Deleted"
+                    },
+                    "404": {
+                        "description": "Source or rule not found"
                     }
                 }
             }
@@ -2089,6 +2403,132 @@
                 "fired_at": {
                     "type": "string",
                     "format": "date-time"
+                }
+            }
+        },
+        "providers.Meter": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "description": "Stable within the provider, e.g. credit"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "money",
+                        "bytes",
+                        "count",
+                        "date"
+                    ]
+                },
+                "value": {
+                    "type": "integer",
+                    "description": "Money in minor units; bytes; count"
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Same unit as value, when the plan has a cap"
+                },
+                "currency": {
+                    "type": "string",
+                    "description": "ISO 4217 for money; empty when unknown"
+                },
+                "date": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "For date meters, e.g. plan expiry"
+                }
+            }
+        },
+        "models.SourceAlertRule": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "source_id": {
+                    "type": "integer"
+                },
+                "meter_key": {
+                    "type": "string"
+                },
+                "below": {
+                    "type": "integer",
+                    "description": "Fire when the meter is below this (days left for date meters)"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "webhook_url": {
+                    "type": "string"
+                },
+                "webhook_method": {
+                    "type": "string",
+                    "enum": [
+                        "POST",
+                        "GET"
+                    ]
+                },
+                "cooldown_minutes": {
+                    "type": "integer"
+                },
+                "last_fired_at": {
+                    "type": "string",
+                    "format": "date-time"
+                }
+            }
+        },
+        "models.UpsertSourceAlertRuleRequest": {
+            "type": "object",
+            "required": [
+                "below",
+                "webhook_url"
+            ],
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "below": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "webhook_url": {
+                    "type": "string"
+                },
+                "webhook_method": {
+                    "type": "string",
+                    "enum": [
+                        "POST",
+                        "GET"
+                    ]
+                },
+                "cooldown_minutes": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        },
+        "models.PoolTarget": {
+            "type": "object",
+            "description": "A pool's default residential target (pool default_target). Client targets override it field by field; a pool with one only uses targetable proxies.",
+            "properties": {
+                "country": {
+                    "type": "string",
+                    "description": "ISO 3166-1 alpha-2, lower case"
+                },
+                "city": {
+                    "type": "string",
+                    "description": "a-z, 0-9 and _; needs country"
+                },
+                "sticky_minutes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1440,
+                    "description": "0 = new exit per request"
                 }
             }
         }

@@ -214,6 +214,17 @@ func (h *SettingsHandler) validateSettings(s *models.Settings) error {
 		return fmt.Errorf("geoip.update_interval_hours must be non-negative")
 	}
 
+	// 0 days would purge every log row; a 0h interval panics the cleanup ticker.
+	if s.LogRetention.RetentionDays < 1 {
+		return fmt.Errorf("log_retention.retention_days must be at least 1")
+	}
+	if s.LogRetention.CompressionAfterDays < 1 {
+		return fmt.Errorf("log_retention.compression_after_days must be at least 1")
+	}
+	if s.LogRetention.CleanupIntervalHours < 1 {
+		return fmt.Errorf("log_retention.cleanup_interval_hours must be at least 1")
+	}
+
 	return nil
 }
 

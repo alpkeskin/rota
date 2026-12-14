@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "rota": {
+      "url": "https://rota.example.com/mcp",
+      "headers": {
+        "Authorization": "Basic REPLACE_WITH_BASE64_OF_user:password"
+      }
+    }
+  }
+}

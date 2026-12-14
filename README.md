@@ -15,20 +15,40 @@
 <p align="center">
   <a href="https://golang.org"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/Go-1.25-00ADD8.svg?logo=go&variant=branded&size=sm&mode=dark"><img alt="Go 1.25" src="https://www.shieldcn.dev/badge/Go-1.25-00ADD8.svg?logo=go&variant=branded&size=sm&mode=light"></picture></a>
   <a href="https://nextjs.org"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/Next.js-16-000000.svg?logo=nextdotjs&variant=branded&size=sm&mode=dark"><img alt="Next.js 16" src="https://www.shieldcn.dev/badge/Next.js-16-000000.svg?logo=nextdotjs&variant=branded&size=sm&mode=light"></picture></a>
-  <a href="https://www.timescale.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/TimescaleDB-2.22-FDB515.svg?logo=timescale&variant=branded&size=sm&mode=dark"><img alt="TimescaleDB 2.22" src="https://www.shieldcn.dev/badge/TimescaleDB-2.22-FDB515.svg?logo=timescale&variant=branded&size=sm&mode=light"></picture></a>
+  <a href="https://www.timescale.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/PostgreSQL-14%2B%20%7C%20TimescaleDB-336791.svg?logo=postgresql&variant=branded&size=sm&mode=dark"><img alt="PostgreSQL 14+ or TimescaleDB" src="https://www.shieldcn.dev/badge/PostgreSQL-14%2B%20%7C%20TimescaleDB-336791.svg?logo=postgresql&variant=branded&size=sm&mode=light"></picture></a>
   <a href="https://ghcr.io/alpkeskin/rota"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/Container-Docker-2496ED.svg?logo=docker&variant=branded&size=sm&mode=dark"><img alt="Docker" src="https://www.shieldcn.dev/badge/Container-Docker-2496ED.svg?logo=docker&variant=branded&size=sm&mode=light"></picture></a>
 </p>
 
+
+## 🎯 Overview
+
+**Rota** is a self-hosted proxy rotation platform for scrapers and AI agents that need many IPs from many providers. Point your client at one address; Rota spreads the traffic over proxies imported from provider accounts or plain lists, with health checks, pools, per-user routing and a real-time dashboard on PostgreSQL (TimescaleDB optional). One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
+
+**Rotate.** Every request can leave from a different proxy:
+
+```bash
+curl -x http://alice:secret@localhost:8000 https://api.ipify.org
+```
+
+**Target.** Ask a residential gateway for a country or a sticky IP, in the username ([more](#residential-targeting)):
+
+```bash
+curl -x http://alice-country-us-session-abc-ttl-30m:secret@localhost:8000 https://api.ipify.org
+```
+
+**Give it to an agent.** Turn on MCP access for a user and add Rota to Claude Code, Cursor or any MCP client ([more](#-ai-agents-mcp)):
+
+```bash
+claude mcp add --transport http rota http://localhost/mcp \
+  --header "Authorization: Basic $(printf '%s' 'alice:secret' | base64)"
+```
+
+More languages and tools: [Use it from your code](#-use-it-from-your-code).
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="static/dashboard-light.png">
   <img src="static/dashboard.png" alt="Rota dashboard — overview page">
 </picture>
-
-
-## 🎯 Overview
-
-**Rota** is a self-hosted proxy rotation platform: a Go proxy server that rotates thousands of upstream proxies with health checks, pools and per-user routing, plus a real-time dashboard on TimescaleDB. One `docker compose up` gives you the proxy on `:8000` and everything else behind a single origin.
 
 ## 💎 Sponsors
 
@@ -66,6 +86,7 @@
 <td width="50%" valign="top">
 
 **📥 Sources & GeoIP**
+- Provider integrations: import from your [Byteful](#integrations) account with an API key
 - Remote `ip:port` lists fetched on a per-source schedule
 - Per-source protocol and stale-proxy cleanup
 - Country / region / city / ISP via ip-api.com or a local MaxMind DB
@@ -89,6 +110,7 @@
 - `http://user:pass@host:8000` — each user gets a main pool + ordered fallbacks
 - Automatic failover across the chain, fresh proxy on every retry
 - Per-user `requests_per_minute` cap and working-proxy export API
+- Residential targeting in the username (`-country-us-session-abc`) and an [MCP endpoint](#-ai-agents-mcp) for AI agents
 - All requests, success rates and response times tracked per proxy
 
 </td>
@@ -98,7 +120,9 @@
 
 **🔐 Security**
 - JWT-protected API; signing key persisted so sessions survive restarts
-- Bcrypt admin credentials, changeable from the dashboard
+- Bcrypt admin credentials; a password change signs out every other session
+- Locked out? Reset the admin login from `ROTA_ADMIN_PASSWORD` on boot
+- Proxy users can only export the pools assigned to them
 - Login brute-force protection (per-IP + global), spoof-safe behind a proxy
 - WebSocket origin validation
 
@@ -144,9 +168,14 @@ server's IP.
 - 🌐 **Web UI + API**: http://localhost (everything — `/`, `/api`, `/docs`)
 - 🔄 **Proxy**: `localhost:8000` (what your clients connect through)
 
-> First-boot credentials are seeded once. Leave `ROTA_ADMIN_PASSWORD` unset to
-> get a strong random password (shown in the logs), or set it in `.env` to pick
-> your own. Change it anytime via **Settings → Admin account**.
+> Leave `ROTA_ADMIN_PASSWORD` unset to get a strong random password on first
+> boot (shown in the logs), or set it in `.env` to pick your own. Change it
+> anytime via **Settings → Admin account**.
+
+**Forgot the admin password?** Set `ROTA_ADMIN_USER` and `ROTA_ADMIN_PASSWORD`
+in `.env` and restart the core: on boot they replace the stored credentials.
+Then remove `ROTA_ADMIN_PASSWORD` again, or a password changed in the dashboard
+reverts on the next restart.
 
 `make help` lists the shortcuts: `up`, `build`, `down`, `restart`, `logs`, `ps`,
 `password`, `dev-core`, `dev-dashboard`.
@@ -159,20 +188,20 @@ only to change something. The common knobs:
 | Variable | Default | Description |
 |---|---|---|
 | `SITE_ADDRESS` | `:80` | Web entry address. Set a domain for automatic HTTPS |
-| `ROTA_ADMIN_PASSWORD` | _(random)_ | Initial admin password; blank → generated & logged |
-| `ROTA_ADMIN_USER` | `admin` | Initial dashboard username (seeded once) |
-| `JWT_SECRET` | _(generated, stored in DB)_ | Dashboard session signing key. Leave unset; set only to manage rotation yourself (changing it logs everyone out) |
+| `ROTA_ADMIN_PASSWORD` | _(random)_ | Admin password; blank → generated & logged on first boot. When set, applied on every boot |
+| `ROTA_ADMIN_USER` | `admin` | Dashboard username; applied on every boot together with `ROTA_ADMIN_PASSWORD` |
+| `JWT_SECRET` | _(generated, stored in DB)_ | Dashboard session signing key. Leave unset; set only to manage rotation yourself (changing it logs everyone out). Without it, an admin password change rotates the stored key |
 | `PROXY_PORT` | `8000` | Host port for the proxy your clients connect to |
 | `HTTP_PORT` / `HTTPS_PORT` | `80` / `443` | Web entry ports (Caddy) |
-| `DB_PASSWORD` | `rota_password` | TimescaleDB password |
+| `DB_PASSWORD` | `rota_password` | Database password |
 | `CORS_ALLOWED_ORIGINS` | `*` | API CORS allowlist (irrelevant behind the proxy) |
 | `TRUST_PROXY_HEADERS` | `true` | Trust `X-Forwarded-For`/`X-Real-IP` for the login rate limiter. Keep `true` behind the bundled Caddy; set `false` if the API is exposed directly |
-| `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, `error` |
+| `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, `error`. The Logs page stores proxy lines at this level and above, so successful requests show only at `debug` |
 
 See `.env.example` for the full list including auth brute-force protection.
 
-> **Note**: `ROTA_ADMIN_USER` / `ROTA_ADMIN_PASSWORD` are only used when the
-> database is empty (first start). Afterwards, use **Settings → Admin account**.
+> **Note**: while `ROTA_ADMIN_PASSWORD` is set, it overrides the stored admin
+> credentials on every start. Unset it to manage them from **Settings → Admin account**.
 
 > **Note**: the `./data` directory stores MaxMind `.mmdb` files (GeoIP
 > provider) and must be writable by the core container, which runs as uid
@@ -190,8 +219,9 @@ TLS certificate automatically:
 # .env
 SITE_ADDRESS=rota.example.com
 DB_PASSWORD=a-strong-random-password
-ROTA_ADMIN_PASSWORD=a-strong-password
 ```
+
+The admin password is generated on first boot (`make password` prints it).
 
 ```bash
 docker compose up -d --build
@@ -234,9 +264,11 @@ macOS (arm64, amd64) and Windows (amd64) — see the
 (`:8000`) and the REST API (`:8001`, Swagger UI at `/docs`); the web dashboard
 is not included, so you manage proxies, pools and users through the API.
 
-It still needs a **TimescaleDB** to connect to — install it natively
-([Timescale ships packages and a Windows installer](https://docs.timescale.com/self-hosted/latest/install/))
-or point it at any existing instance.
+It still needs a database: **PostgreSQL 14+** works as is, and
+**TimescaleDB** is used automatically when the extension is available
+(hypertables, compression, retention policies). Install either natively or point
+it at any existing instance. On plain PostgreSQL old request logs are deleted
+by the cleanup job and the compression setting is hidden.
 
 ```bash
 # 1. Unpack the archive for your platform, then put the DB connection next to it
@@ -255,7 +287,7 @@ open http://localhost:8001/docs
 ### From Source
 
 ```bash
-# Prerequisites: Go 1.25.3+, Node.js 20+, pnpm, and TimescaleDB reachable
+# Prerequisites: Go 1.25.3+, Node.js 20+, pnpm, and PostgreSQL 14+ (or TimescaleDB) reachable
 
 # Clone the repository
 git clone https://github.com/alpkeskin/rota.git
@@ -321,7 +353,7 @@ same-origin behind it. Only the proxy port is exposed separately.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="static/architecture-dark.png">
-  <img src="static/architecture.png" alt="Architecture: admin browser → Caddy → dashboard and Go core; core ↔ TimescaleDB; clients → core :8000 → upstream proxies">
+  <img src="static/architecture.png" alt="Architecture: admin browser → Caddy → dashboard and Go core; core ↔ PostgreSQL (TimescaleDB optional); clients → core :8000 → upstream proxies; core imports proxies from providers and lists">
 </picture>
 
 <sub>Diagram sources live in <code>docs/diagrams/</code> (self-contained HTML/SVG, generated with <a href="https://github.com/cathrynlavery/diagram-design">diagram-design</a>).</sub>
@@ -368,20 +400,62 @@ The system will:
 - Automatically look up GeoIP data for every new proxy
 - Re-sync all pools that have `Auto-sync` enabled
 
-### Byteful integration
+### Integrations
 
-Rota can import proxies straight from a [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) account, no list URL needed:
+Rota can import proxies straight from a provider's account, with no list URL
+needed. In **Sources**, click **Add source** and pick the provider as **Type**:
+the form shows that provider's fields. API keys are write-only. The API returns
+them masked, and leaving them empty on edit keeps the stored ones.
 
-1. Create an API key pair in the Byteful dashboard (**Developer → API keys**)
-2. In **Sources**, click **Add source** and set **Type** to **Byteful**
-3. Paste the public and private keys and pick the proxy types:
-   - **ISP / Datacenter**: every proxy on your account is imported with its own IP
-   - **Residential**: one rotating gateway entry on `residential.byteful.com` (host and port come from the API); Byteful picks a new exit IP per request, optionally limited to one country
-     - The gateway is a hostname, so GeoIP gives it no country and geo-filtered pools skip it. Add it to pools by hand or by tag.
-     - Only one residential source per protocol is allowed: every residential entry shares the same address.
-4. Choose HTTP or SOCKS5 and the refresh interval
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="static/integrations-dark.png">
+  <img src="static/integrations.png" alt="Add source dialog with Byteful selected: sponsor note, API key fields, proxy types and protocol" width="720">
+</picture>
 
-API keys are write-only: the API returns them masked, and leaving them empty on edit keeps the stored ones. New providers live in `core/internal/providers`: implement the `Provider` interface and register it.
+| Provider | Proxy types | Notes |
+|---|---|---|
+| [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | ISP, datacenter, residential, mobile | Targeting and balance. See below. Code ROTA10: 10% off residential |
+| Custom gateway | Any provider's residential gateway | Targeting through templates, no code. See [Residential targeting](#residential-targeting) |
+
+**Byteful**
+
+- Keys: create an API key pair under **Developer → API keys**.
+- **ISP / Datacenter:** every proxy on your account is imported with its own
+  IP.
+- **Residential / Mobile:** one rotating gateway entry each, on
+  `residential.byteful.com` and `mobile.byteful.com` (host and port come from
+  the API). Byteful picks a new exit IP per request, optionally limited to one
+  country. Clients can ask for a country, city or sticky session per request
+  (see [Residential targeting](#residential-targeting)). The gateways are
+  hostnames, so GeoIP gives them no country: add them to pools by hand or by
+  tag.
+- **Balance:** the source row shows credit, residential and mobile traffic left
+  and ISP/datacenter plan expiry, read every 15 minutes (**⌄ → Refresh
+  balance** reads it now). The credit is shown without a currency, because the
+  Byteful API does not name one.
+
+Each gateway address belongs to one source: adding a second source for the
+same gateway, from any provider, is refused with the name of the source that
+holds it.
+
+**Low-balance alerts.** For providers that report a balance, **⌄ → Balance
+alerts…** sets a threshold per figure (credit, GB left, days to plan expiry)
+and a webhook, the same as pool alerts: Slack-style JSON, or Telegram's
+`sendMessage` URL for a generated text. A failed balance check never fires an
+alert.
+
+Every provider is listed on the **Integrations** page, with what it supports
+and how many sources use it. **Connect** opens **Add source** with the
+provider chosen.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="static/integrations-page-dark.png">
+  <img src="static/integrations-page.png" alt="Integrations page: Byteful (sponsor, targeting and balance, connected to one source) and Custom gateway (targeting), each with a Connect button" width="720">
+</picture>
+
+**Are you a proxy provider?** An integration is one Go file (plus an SVG logo
+for sponsors), with no dashboard code. See [docs/providers.md](docs/providers.md) and open a
+PR.
 
 ### Geo Distribution & Pools
 
@@ -477,7 +551,7 @@ Threshold: 9
 1. Create pools for each location/use-case
 2. Go to **Users**, click **Add user**
 3. Set a main pool and optional fallback pools (in priority order)
-4. Configure max retries across the chain and an optional `requests_per_minute` cap
+4. Configure max retries across the chain and an optional `requests_per_minute` cap: past it, the proxy answers `429` with `Retry-After` until the last minute has room again (targets of one user share the cap)
 
 Users connect as:
 ```
@@ -493,7 +567,7 @@ If the main pool has no live IPs the request automatically cascades to the next 
 
 #### Exporting a user's working proxies
 
-Turn on **Export API** for the user, then fetch the alive proxies of their main pool (or any pool) with the user's own credentials — handy for tools that want a raw list instead of routing through Rota:
+Turn on **Export API** for the user, then fetch the alive proxies of their main pool (or one of their fallback pools) with the user's own credentials — handy for tools that want a raw list instead of routing through Rota:
 
 ```bash
 # One proxy per line; default = the user's main pool, raw address[:user:pass]
@@ -503,7 +577,99 @@ curl "http://localhost/api/v1/proxy-users/export-working-proxies?username=myuser
 curl "http://localhost/api/v1/proxy-users/export-working-proxies?username=myuser&password=mypassword&pool=US%20Residential&count=50&format=url"
 ```
 
-The dashboard builds this link for you from the row menu (**Users → ⌄ → Export link**). The password travels in the query string, so keep such links private.
+Asking for a pool that is not assigned to the user returns `403`. The dashboard builds this link for you from the row menu (**Users → ⌄ → Export link**). The password travels in the query string, so keep such links private.
+
+### Residential targeting
+
+A proxy user can ask a residential gateway for a location or a sticky session
+by adding Rota's keys to its username. The same syntax works for every
+provider; Rota rewrites it into the provider's own format.
+
+```bash
+# US exit, same IP for 30 minutes
+curl -x http://scraper-01-country-us-session-abc123-ttl-30m:pass@localhost:8000 https://api.ipify.org
+```
+
+| Key | Value | Example |
+|---|---|---|
+| `country` | two-letter country code | `-country-de` |
+| `city` | `a-z`, `0-9` and `_`; needs `country` | `-country-us-city-new_york` |
+| `session` | 1 to 64 letters or digits; the same value keeps the same exit | `-session-abc123` |
+| `ttl` | how long the session lasts, `30m` or `2h`; needs `session` | `-ttl-30m` |
+
+- Keys can come in any order after the username. New proxy-user names can't
+  contain `-country-`, `-city-`, `-session-` or `-ttl-`; users that existed
+  before keep working, but can't use targeting.
+- Rota only sends a targeted request to proxies whose provider supports every
+  key asked for. Plain list proxies are never used for it.
+- **Pool defaults:** a pool's **Residential targeting** section sets a default
+  country, city or sticky session for everyone who uses it. A country in the
+  username replaces the pool's country and city together; a session in the
+  username replaces the pool's sticky session. Sticky pools give each user
+  their own session, kept for the chosen minutes. Changes reach connected
+  users within a minute.
+
+| Response | When |
+|---|---|
+| `400` | the target is malformed, e.g. `-country-usa` or `-city-` without a country |
+| `407` | the username or password is wrong |
+| `502` | no proxy in the user's pools supports it, e.g. `no proxy in your pools supports: city` |
+
+**Custom gateway.** Any provider's rotating gateway works without code: add a
+source of type **Custom gateway** with the gateway address and credentials, and
+describe how the provider reads a target. Parts in `[ ]` are left out when the
+request doesn't set them.
+
+```text
+# Targeting in the username
+{username}[-country-{country}][-city-{city}][-session-{session}][-sesstime-{ttl_minutes}]
+
+# Targeting in the password
+{password}[_country-{country}][_session-{session}][_lifetime-{ttl_minutes}m]
+```
+
+The form previews the result for a sample request while you type. The
+placeholders a template uses are the keys that gateway supports.
+
+## 💻 Use it from your code
+
+Rota is a plain HTTP proxy, so anything that takes a proxy URL works. The [`examples/`](examples/) folder has one runnable file per tool, each showing rotation, a country and a sticky session:
+
+| File | Tool |
+|---|---|
+| [`curl.sh`](examples/curl.sh) | curl |
+| [`python_httpx.py`](examples/python_httpx.py) | Python httpx |
+| [`node_fetch.mjs`](examples/node_fetch.mjs) | Node fetch with undici `ProxyAgent` |
+| [`playwright.py`](examples/playwright.py) | Playwright, a real browser for sites that need JavaScript |
+| [`scrapy_spider.py`](examples/scrapy_spider.py) | Scrapy, a proxy per request |
+
+Set `ROTA_USER`, `ROTA_PASS` and optionally `ROTA_PROXY` (default `localhost:8000`), then run the file. Install commands and pinned versions are in [`examples/README.md`](examples/README.md). Put passwords with `@` or `:` through URL encoding (`p%40ss`) when they go into a proxy URL.
+
+## 🤖 AI agents (MCP)
+
+Rota serves the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp`, so an AI agent can fetch pages and get proxies through your pools with a proxy user's own credentials.
+
+1. Go to **Users**, edit the user and turn on **MCP access** (off by default).
+2. Add Rota to the agent with the user's credentials as a Basic `Authorization` header. `printf '%s' 'alice:secret' | base64` gives the value after `Basic `.
+
+```bash
+# Claude Code
+claude mcp add --transport http rota https://rota.example.com/mcp \
+  --header "Authorization: Basic $(printf '%s' 'alice:secret' | base64)"
+```
+
+Clients that take a URL and headers (Cursor and others) use [`examples/mcp/cursor.json`](examples/mcp/cursor.json). Clients that only start local programs (Claude Desktop) go through [`mcp-remote`](https://www.npmjs.com/package/mcp-remote): [`examples/mcp/claude_desktop.json`](examples/mcp/claude_desktop.json).
+
+| Tool | What it does | Arguments |
+|---|---|---|
+| `fetch_url` | Fetches a page through the user's pools and returns it as text: HTML becomes Markdown, JSON and text come back as they are. The first line gives the final URL, status and content type. | `url`, optional `country`, `city`, `session`, `ttl`, `format` (`markdown` or `raw`), `method` (`GET` or `HEAD`), `headers` |
+| `get_proxy` | Returns a proxy URL, plus server, username and password, for the agent's own browser or HTTP client. | optional `country`, `city`, `session`, `ttl` |
+
+- `fetch_url` stops at 30 seconds, 5 MiB (the rest is cut, with a note) and 5 redirects, and it does not run JavaScript; for such pages the agent uses `get_proxy` with a browser.
+- Both tools go through the proxy port as the signed-in user, so the user's pools, targeting, `requests_per_minute` and the per-IP rate limit apply. A refusal comes back as a tool error with Rota's own message, e.g. `no proxy in your pools supports: city`. A site's own `404` or `500` is a normal result.
+- `get_proxy` answers with the host the agent reached `/mcp` on and `PROXY_PORT`. When agents reach the proxy port at another address, set `ROTA_PUBLIC_PROXY_ADDR=host:port`.
+- Wrong credentials get `401`. Failed sign-ins count per IP like dashboard logins (`AUTH_IP_*`), but separately, so they never lock the admin login.
+- Rota never connects to the target itself; every fetch leaves through an upstream proxy. A proxy that points at a host inside your network (a list entry or a Custom gateway) can still reach it, as it can from the proxy port.
 
 ---
 
@@ -524,6 +690,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost/api/v1/proxies
 Public endpoints (no token required):
 - `GET /health`
 - `POST /api/v1/auth/login`
+- `/mcp`, signed in with a proxy user's credentials instead (see [AI agents (MCP)](#-ai-agents-mcp))
 
 ### Brute-Force Protection
 

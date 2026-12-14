@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,6 +28,9 @@ type PoolChain struct {
 	selectors []*PoolSelector
 	logger    *logger.Logger
 	maxRetry  int // total upstream attempts across all pools
+	userID    int // proxy user the chain belongs to (sticky session ids)
+	user      string // proxy user's name (requests_per_minute key)
+	rpm       int    // proxy user's requests_per_minute, 0 = no limit
 
 	// failCounts tracks consecutive failures per proxy id so a single transient
 	// error doesn't evict an otherwise-healthy proxy (AUD-11).
@@ -34,15 +39,21 @@ type PoolChain struct {
 }
 
 // NewPoolChain builds a PoolChain from an ordered list of ProxyPool objects.
-func NewPoolChain(db *database.DB, pools []models.ProxyPool, maxRetry int, log *logger.Logger) *PoolChain {
+func NewPoolChain(db *database.DB, pools []models.ProxyPool, maxRetry, userID int, log *logger.Logger) *PoolChain {
 	selectors := make([]*PoolSelector, 0, len(pools))
 	for _, p := range pools {
 		selectors = append(selectors, NewPoolSelector(db, p))
 	}
+	return newPoolChain(selectors, maxRetry, userID, log)
+}
+
+// newPoolChain builds a chain over existing (possibly shared) selectors.
+func newPoolChain(selectors []*PoolSelector, maxRetry, userID int, log *logger.Logger) *PoolChain {
 	return &PoolChain{
 		selectors:  selectors,
 		logger:     log,
 		maxRetry:   maxRetry,
+		userID:     userID,
 		failCounts: make(map[int]int),
 	}
 }
@@ -63,25 +74,87 @@ func (c *PoolChain) Refresh(ctx context.Context) {
 	wg.Wait()
 }
 
+// pick is one selection: the stored proxy (stats and failures use its id)
+// and the proxy to dial, a rewritten copy when the request is targeted.
+type pick struct {
+	proxy    *models.Proxy
+	dial     *models.Proxy
+	selIdx   int
+	targeted bool
+}
+
 // pickProxy iterates through pool selectors until it finds an active proxy
-// that hasn't been tried yet. Returns (proxy, selectorIndex).
-func (c *PoolChain) pickProxy(ctx context.Context, tried map[int]bool) (*models.Proxy, int, error) {
+// that hasn't been tried yet. A pool with a target (the client's, or the
+// pool's default) only yields proxies that can serve it. When no pool can,
+// the error is a *TargetError naming the keys no proxy supports.
+func (c *PoolChain) pickProxy(ctx context.Context, tried map[int]bool) (pick, error) {
+	client := TargetFrom(ctx)
+	now := time.Now()
+	var missing []string
+	sawTarget := false
 	for i, sel := range c.selectors {
-		if !sel.HasActive() {
+		t := EffectiveTarget(sel.defaultTarget, client, c.userID, sel.poolID, now)
+		if t.IsZero() {
+			if !sel.HasActive() {
+				continue
+			}
+			// Try up to len(proxies) times to find an untried one in this pool
+			for attempt := 0; attempt < 10; attempt++ {
+				p, err := sel.Select(ctx)
+				if err != nil {
+					break
+				}
+				if !tried[p.ID] {
+					return pick{proxy: p, dial: p, selIdx: i}, nil
+				}
+			}
 			continue
 		}
-		// Try up to len(proxies) times to find an untried one in this pool
-		for attempt := 0; attempt < 10; attempt++ {
-			p, err := sel.Select(ctx)
+		for {
+			p, tg, m, err := sel.SelectFor(ctx, t, tried)
 			if err != nil {
+				if !sawTarget {
+					missing = m
+				} else {
+					missing = slices.DeleteFunc(missing, func(k string) bool { return !slices.Contains(m, k) })
+				}
+				sawTarget = true
 				break
 			}
-			if !tried[p.ID] {
-				return p, i, nil
+			up, err := tg.Apply(upstreamOf(p), t)
+			if err != nil {
+				tried[p.ID] = true // this proxy can't render the target; try another
+				continue
 			}
+			dial := *p
+			dial.Address = up.Address
+			dial.Username = optString(p.Username, up.Username)
+			dial.Password = optString(p.Password, up.Password)
+			return pick{proxy: p, dial: &dial, selIdx: i, targeted: true}, nil
 		}
 	}
-	return nil, -1, fmt.Errorf("no untried proxies available across all pools")
+	if sawTarget {
+		return pick{}, &TargetError{Missing: missing}
+	}
+	return pick{}, fmt.Errorf("no untried proxies available across all pools")
+}
+
+// optString keeps a nil credential nil when the rewrite left it empty.
+func optString(orig *string, v string) *string {
+	if orig == nil && v == "" {
+		return nil
+	}
+	return &v
+}
+
+// noProxyError is the error for a pick that found nothing: a target nobody
+// can serve when nothing was tried yet, else the last upstream failure.
+func noProxyError(pickErr, lastErr error) error {
+	var te *TargetError
+	if lastErr == nil && errors.As(pickErr, &te) {
+		return te
+	}
+	return fmt.Errorf("no proxy available: %w", lastErr)
 }
 
 // markFailed records a failure for the proxy and only removes it from its pool's
@@ -127,21 +200,32 @@ func (c *PoolChain) SendWithRetry(
 	}
 
 	var lastErr error
+	canRetry := guardBody(req)
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		selectedProxy, selIdx, err := c.pickProxy(ctx, tried)
-		if err != nil {
-			return nil, 0, fmt.Errorf("no proxy available: %w", lastErr)
+		if lastErr != nil && !canRetry() {
+			return nil, 0, fmt.Errorf("request body already sent, not retrying: %w", lastErr)
 		}
+		pk, err := c.pickProxy(ctx, tried)
+		if err != nil {
+			return nil, 0, noProxyError(err, lastErr)
+		}
+		selectedProxy, selIdx := pk.proxy, pk.selIdx
 		tried[selectedProxy.ID] = true
 
-		log.Info("pool chain: trying proxy",
+		log.Debug("pool chain: trying proxy",
 			"attempt", attempt+1,
 			"max", maxAttempts,
 			"pool_idx", selIdx,
 			"proxy", selectedProxy.Address,
+			"targeted", pk.targeted,
 		)
 
-		transport, err := CreateProxyTransport(selectedProxy)
+		var transport *http.Transport
+		if pk.targeted {
+			transport, err = targetedTransport(pk.dial)
+		} else {
+			transport, err = GetOrCreateTransport(selectedProxy)
+		}
 		if err != nil {
 			// Transport-build failure is a local/config error, not a proxy fault —
 			// do not count it toward eviction (AUD-11).
@@ -180,12 +264,16 @@ func (c *PoolChain) SendWithRetry(
 			}
 			lastErr = fmt.Errorf("proxy %s attempt %d: %w", selectedProxy.Address, attempt+1, err)
 			log.Warn("pool chain: proxy failed", "proxy", selectedProxy.Address, "err", err)
-			c.markFailed(selIdx, selectedProxy.ID)
+			// A provider refusing one target (a city it can't serve) says
+			// nothing about the gateway, so only untargeted failures evict it.
+			if !pk.targeted {
+				c.markFailed(selIdx, selectedProxy.ID)
+			}
 			continue
 		}
 
 		c.markSucceeded(selectedProxy.ID)
-		log.Info("pool chain: success",
+		log.Debug("pool chain: success",
 			"proxy", selectedProxy.Address,
 			"status", resp.StatusCode,
 		)
@@ -210,29 +298,34 @@ func (c *PoolChain) ConnectWithRetry(
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		selectedProxy, selIdx, err := c.pickProxy(ctx, tried)
+		pk, err := c.pickProxy(ctx, tried)
 		if err != nil {
-			return nil, 0, fmt.Errorf("no proxy available: %w", lastErr)
+			return nil, 0, noProxyError(err, lastErr)
 		}
+		selectedProxy, selIdx := pk.proxy, pk.selIdx
 		tried[selectedProxy.ID] = true
 
-		log.Info("pool chain CONNECT: trying proxy",
+		log.Debug("pool chain CONNECT: trying proxy",
 			"attempt", attempt+1,
 			"proxy", selectedProxy.Address,
 			"host", host,
+			"targeted", pk.targeted,
 		)
 
-		// Reuse the existing connectViaProxy logic via a temporary handler
-		conn, err := connectViaProxyStandalone(selectedProxy, host, rotationSettings)
+		conn, err := connectViaProxyStandalone(pk.dial, host, rotationSettings)
 		if err != nil {
 			lastErr = fmt.Errorf("CONNECT proxy %s attempt %d: %w", selectedProxy.Address, attempt+1, err)
 			log.Warn("pool chain CONNECT: failed", "proxy", selectedProxy.Address, "err", err)
-			c.markFailed(selIdx, selectedProxy.ID)
+			// A provider refusing one target (a city it can't serve) says
+			// nothing about the gateway, so only untargeted failures evict it.
+			if !pk.targeted {
+				c.markFailed(selIdx, selectedProxy.ID)
+			}
 			continue
 		}
 
 		c.markSucceeded(selectedProxy.ID)
-		log.Info("pool chain CONNECT: success", "proxy", selectedProxy.Address, "host", host)
+		log.Debug("pool chain CONNECT: success", "proxy", selectedProxy.Address, "host", host)
 		return conn, selectedProxy.ID, nil
 	}
 
@@ -251,9 +344,9 @@ func connectViaProxyStandalone(p *models.Proxy, host string, settings *models.Ro
 
 	switch p.Protocol {
 	case "socks5":
-		return connectViaSocks5(p, host)
+		return connectViaSocks5(p, host, timeout)
 	case "socks4", "socks4a":
-		return connectViaSocks4Standalone(p, host)
+		return connectViaSocks4Standalone(p, host, timeout)
 	case "http", "https":
 		return connectViaHTTPStandalone(p, host, timeout)
 	default:
@@ -264,12 +357,13 @@ func connectViaProxyStandalone(p *models.Proxy, host string, settings *models.Ro
 // connectViaSocks4Standalone dials host through a SOCKS4/SOCKS4A proxy using the
 // h12.io/socks package (the same dialer the HTTP transport path uses). Routing
 // socks4 through the x/net SOCKS5 dialer speaks the wrong protocol (AUD-2).
-func connectViaSocks4Standalone(p *models.Proxy, host string) (net.Conn, error) {
-	// URI format understood by socks.Dial: socks4://[user@]host:port
+func connectViaSocks4Standalone(p *models.Proxy, host string, timeout time.Duration) (net.Conn, error) {
+	// URI format understood by socks.Dial: socks4://[user@]host:port?timeout=30s
 	proxyURL := p.Protocol + "://" + p.Address
 	if p.Username != nil && *p.Username != "" {
 		proxyURL = fmt.Sprintf("%s://%s@%s", p.Protocol, *p.Username, p.Address)
 	}
+	proxyURL += "?timeout=" + timeout.String()
 	conn, err := socks.Dial(proxyURL)("tcp", host)
 	if err != nil {
 		return nil, fmt.Errorf("socks4 dial %s via %s: %w", host, p.Address, err)

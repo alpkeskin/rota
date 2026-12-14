@@ -112,7 +112,7 @@ func (r *DashboardRepository) GetResponseTimeChart(ctx context.Context, interval
 
 	query := fmt.Sprintf(`
 		SELECT
-			time_bucket('%s', timestamp) as bucket,
+			date_bin(INTERVAL '%s', timestamp, TIMESTAMP '2000-01-01') as bucket,
 			COALESCE(AVG(response_time), 0)::int as avg_response_time
 		FROM proxy_requests
 		WHERE timestamp >= NOW() - INTERVAL '%s'
@@ -165,7 +165,7 @@ func (r *DashboardRepository) GetSuccessRateChart(ctx context.Context, interval 
 
 	query := fmt.Sprintf(`
 		SELECT
-			time_bucket('%s', timestamp) as bucket,
+			date_bin(INTERVAL '%s', timestamp, TIMESTAMP '2000-01-01') as bucket,
 			(COUNT(*) FILTER (WHERE success = true) * 100 / GREATEST(COUNT(*), 1))::int as success_rate,
 			(COUNT(*) FILTER (WHERE success = false) * 100 / GREATEST(COUNT(*), 1))::int as failure_rate
 		FROM proxy_requests

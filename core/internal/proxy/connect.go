@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -11,8 +12,9 @@ import (
 	proxyDialer "golang.org/x/net/proxy"
 )
 
-// connectViaSocks5 dials host through a SOCKS5 proxy.
-func connectViaSocks5(p *models.Proxy, host string) (net.Conn, error) {
+// connectViaSocks5 dials host through a SOCKS5 proxy. timeout bounds the TCP
+// dial and the SOCKS handshake; without it a silent proxy hangs for minutes.
+func connectViaSocks5(p *models.Proxy, host string, timeout time.Duration) (net.Conn, error) {
 	var auth *proxyDialer.Auth
 	if p.Username != nil && *p.Username != "" {
 		pw := ""
@@ -25,7 +27,9 @@ func connectViaSocks5(p *models.Proxy, host string) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("socks5 dialer: %w", err)
 	}
-	conn, err := dialer.Dial("tcp", host)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := dialer.(proxyDialer.ContextDialer).DialContext(ctx, "tcp", host)
 	if err != nil {
 		return nil, fmt.Errorf("socks5 dial %s via %s: %w", host, p.Address, err)
 	}
@@ -66,7 +70,7 @@ func connectViaHTTPStandalone(p *models.Proxy, host string, timeout time.Duratio
 		conn.Close()
 		return nil, fmt.Errorf("read CONNECT response from %s: %w", p.Address, err)
 	}
-	if !strings.Contains(line, "200") {
+	if f := strings.Fields(line); len(f) < 2 || f[1] != "200" {
 		conn.Close()
 		return nil, fmt.Errorf("CONNECT to %s rejected: %s", p.Address, line)
 	}

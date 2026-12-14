@@ -49,6 +49,10 @@ func (p *proxyRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// AllowIP spends one request of ip's budget in the proxy port's per-IP rate
+// limiter; true when allowed or the limiter is disabled.
+func (s *Server) AllowIP(ip string) bool { return s.rateLimitMw.Allow(ip) }
+
 // writeHTTPResponse translates a middleware-returned *http.Response into
 // http.ResponseWriter calls. This bridges the middleware return convention
 // (returning *http.Response for reject) with the stdlib interface.
@@ -61,6 +65,7 @@ func writeHTTPResponse(w http.ResponseWriter, resp *http.Response) {
 			w.Header().Add(k, v)
 		}
 	}
+	w.Header().Set("Proxy-Status", "rota") // made by the proxy port, not a site (RFC 9209)
 	w.WriteHeader(resp.StatusCode)
 	if resp.Body != nil {
 		io.Copy(w, resp.Body) //nolint:errcheck
@@ -256,6 +261,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	return s.server.Shutdown(ctx)
+}
+
+// InvalidateUser drops a proxy user's cached credentials and pool chain.
+func (s *Server) InvalidateUser(username string) {
+	s.userAuthMw.InvalidateUser(username)
 }
 
 // ReloadSettings reloads settings from database and updates components

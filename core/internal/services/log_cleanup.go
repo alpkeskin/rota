@@ -13,6 +13,12 @@ import (
 )
 
 // LogCleanupService handles automatic log cleanup and retention
+const (
+	purgeBatch = 10000
+	// proxyRequestRetentionDays matches the TimescaleDB policy in migration 6.
+	proxyRequestRetentionDays = 90
+)
+
 type LogCleanupService struct {
 	db           *database.DB
 	settingsRepo *repository.SettingsRepository
@@ -123,6 +129,22 @@ func (s *LogCleanupService) runCleanup(ctx context.Context) error {
 
 	if !settings.LogRetention.Enabled {
 		s.logger.Info("log cleanup is disabled, skipping")
+		return nil
+	}
+
+	// Plain PostgreSQL has no retention/compression policies: delete in batches.
+	if !s.db.HasTimescale() {
+		repo := repository.NewLogRepository(s.db)
+		if n, err := repo.PurgeOlderThan(ctx, "logs", settings.LogRetention.RetentionDays, purgeBatch); err != nil {
+			s.logger.Error("failed to purge old logs", "error", err)
+		} else {
+			s.logger.Info("purged old logs", "rows", n)
+		}
+		if n, err := repo.PurgeOlderThan(ctx, "proxy_requests", proxyRequestRetentionDays, purgeBatch); err != nil {
+			s.logger.Error("failed to purge old proxy requests", "error", err)
+		} else {
+			s.logger.Info("purged old proxy requests", "rows", n)
+		}
 		return nil
 	}
 

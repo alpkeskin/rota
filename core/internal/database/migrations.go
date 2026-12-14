@@ -14,6 +14,9 @@ type Migration struct {
 	Version     int
 	Description string
 	Up          string
+	// TimescaleUp runs after Up, in the same transaction, only when the
+	// timescaledb extension is available. Plain PostgreSQL skips it.
+	TimescaleUp string
 	Down        string
 }
 
@@ -36,7 +39,8 @@ var migrations = []Migration{
 	{
 		Version:     2,
 		Description: "Enable TimescaleDB extension",
-		Up: `
+		Up:          `SELECT 1;`,
+		TimescaleUp: `
 			CREATE EXTENSION IF NOT EXISTS timescaledb;
 		`,
 		Down: `
@@ -112,12 +116,13 @@ var migrations = []Migration{
 				metadata JSONB
 			);
 
-			-- Create hypertable
-			SELECT create_hypertable('logs', 'timestamp', if_not_exists => TRUE);
-
 			-- Create indexes
 			CREATE INDEX idx_logs_level ON logs(level, timestamp DESC);
 			CREATE INDEX idx_logs_timestamp ON logs(timestamp DESC);
+		`,
+		TimescaleUp: `
+			-- Hypertable (the table is empty here, so existing indexes are fine)
+			SELECT create_hypertable('logs', 'timestamp', if_not_exists => TRUE);
 
 			-- Add retention policy (keep logs for 30 days)
 			SELECT add_retention_policy('logs', INTERVAL '30 days', if_not_exists => TRUE);
@@ -150,13 +155,14 @@ var migrations = []Migration{
 				error TEXT
 			);
 
-			-- Create hypertable
-			SELECT create_hypertable('proxy_requests', 'timestamp', if_not_exists => TRUE);
-
 			-- Create indexes
 			CREATE INDEX idx_proxy_requests_proxy_id ON proxy_requests(proxy_id, timestamp DESC);
 			CREATE INDEX idx_proxy_requests_success ON proxy_requests(success, timestamp DESC);
 			CREATE INDEX idx_proxy_requests_timestamp ON proxy_requests(timestamp DESC);
+		`,
+		TimescaleUp: `
+			-- Hypertable (the table is empty here, so existing indexes are fine)
+			SELECT create_hypertable('proxy_requests', 'timestamp', if_not_exists => TRUE);
 
 			-- Add retention policy (keep request logs for 90 days)
 			SELECT add_retention_policy('proxy_requests', INTERVAL '90 days', if_not_exists => TRUE);
@@ -580,11 +586,66 @@ var migrations = []Migration{
 			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS provider;
 		`,
 	},
+	{
+		Version:     28,
+		Description: "Pool default residential target (country, city, sticky minutes)",
+		Up:          `ALTER TABLE proxy_pools ADD COLUMN IF NOT EXISTS default_target JSONB;`,
+		Down:        `ALTER TABLE proxy_pools DROP COLUMN IF EXISTS default_target;`,
+	},
+	{
+		Version:     29,
+		Description: "Provider balance meters on proxy sources",
+		Up: `
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS balance JSONB;
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS balance_checked_at TIMESTAMPTZ;
+			ALTER TABLE proxy_sources ADD COLUMN IF NOT EXISTS balance_error TEXT;
+		`,
+		Down: `
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS balance_error;
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS balance_checked_at;
+			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS balance;
+		`,
+	},
+	{
+		Version:     30,
+		Description: "Low-balance alert rules per source meter",
+		Up: `
+			CREATE TABLE IF NOT EXISTS source_alert_rules (
+				id               SERIAL PRIMARY KEY,
+				source_id        INTEGER NOT NULL REFERENCES proxy_sources(id) ON DELETE CASCADE,
+				meter_key        VARCHAR(64) NOT NULL,
+				below            BIGINT NOT NULL,
+				enabled          BOOLEAN NOT NULL DEFAULT true,
+				webhook_url      TEXT NOT NULL,
+				webhook_method   VARCHAR(10) NOT NULL DEFAULT 'POST',
+				cooldown_minutes INTEGER NOT NULL DEFAULT 60,
+				last_fired_at    TIMESTAMPTZ,
+				created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+				updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+				UNIQUE (source_id, meter_key)
+			);
+		`,
+		Down: `DROP TABLE IF EXISTS source_alert_rules;`,
+	},
+	{
+		Version:     31,
+		Description: "Add allow_mcp to proxy_users",
+		Up: `
+			ALTER TABLE proxy_users ADD COLUMN IF NOT EXISTS allow_mcp BOOLEAN NOT NULL DEFAULT false;
+		`,
+		Down: `
+			ALTER TABLE proxy_users DROP COLUMN IF EXISTS allow_mcp;
+		`,
+	},
 }
 
 // Migrate runs all pending migrations
 func (db *DB) Migrate(ctx context.Context) error {
 	db.logger.Info("starting database migrations")
+
+	if err := db.DetectTimescale(ctx); err != nil {
+		return err
+	}
 
 	// Sort migrations by version
 	sort.Slice(migrations, func(i, j int) bool {
@@ -632,6 +693,41 @@ func (db *DB) Migrate(ctx context.Context) error {
 	return nil
 }
 
+// DetectTimescale records whether TimescaleDB can actually be used: the
+// extension must be available, enable cleanly (managed hosts may list it
+// without allowing it), and run under the community license (the Apache
+// edition has no retention/compression policies). Otherwise Rota runs on
+// plain PostgreSQL.
+func (db *DB) DetectTimescale(ctx context.Context) error {
+	db.hasTimescale = false
+	var available bool
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb')`,
+	).Scan(&available); err != nil {
+		return fmt.Errorf("detect timescaledb: %w", err)
+	}
+	if !available {
+		db.logger.Info("timescaledb not available — running on plain PostgreSQL")
+		return nil
+	}
+	if _, err := db.Pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS timescaledb`); err != nil {
+		db.logger.Warn("timescaledb is listed but cannot be enabled — running on plain PostgreSQL", "error", err)
+		return nil
+	}
+	var license string
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT COALESCE(current_setting('timescaledb.license', true), '')`,
+	).Scan(&license); err != nil {
+		return fmt.Errorf("detect timescaledb license: %w", err)
+	}
+	if license == "apache" {
+		db.logger.Warn("timescaledb runs under the apache license (no retention/compression policies) — running on plain PostgreSQL")
+		return nil
+	}
+	db.hasTimescale = true
+	return nil
+}
+
 // getCurrentVersion returns the current migration version
 func (db *DB) getCurrentVersion(ctx context.Context) (int, error) {
 	// Check if migrations table exists
@@ -639,7 +735,7 @@ func (db *DB) getCurrentVersion(ctx context.Context) (int, error) {
 	query := `
 		SELECT EXISTS (
 			SELECT FROM information_schema.tables
-			WHERE table_schema = 'public'
+			WHERE table_schema = current_schema()
 			AND table_name = 'schema_migrations'
 		);
 	`
@@ -673,7 +769,7 @@ func (db *DB) getAppliedVersions(ctx context.Context) (map[int]bool, error) {
 	query := `
 		SELECT EXISTS (
 			SELECT FROM information_schema.tables
-			WHERE table_schema = 'public'
+			WHERE table_schema = current_schema()
 			AND table_name = 'schema_migrations'
 		);
 	`
@@ -717,6 +813,11 @@ func (db *DB) applyMigration(ctx context.Context, migration Migration) error {
 		// Execute migration
 		if _, err := tx.Exec(ctx, migration.Up); err != nil {
 			return fmt.Errorf("failed to execute migration: %w", err)
+		}
+		if db.hasTimescale && migration.TimescaleUp != "" {
+			if _, err := tx.Exec(ctx, migration.TimescaleUp); err != nil {
+				return fmt.Errorf("failed to execute timescale migration: %w", err)
+			}
 		}
 
 		// Record migration

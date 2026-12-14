@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/alpkeskin/rota/core/internal/models"
@@ -78,8 +80,8 @@ func TestCreateProxyTransport_SOCKS5(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProxyTransport: %v", err)
 	}
-	if tr.Dial == nil {
-		t.Fatal("SOCKS5 transport should have Dial function set")
+	if tr.DialContext == nil {
+		t.Fatal("SOCKS5 transport should have DialContext set")
 	}
 }
 
@@ -109,5 +111,23 @@ func TestCreateProxyTransport_WithAuth(t *testing.T) {
 	}
 	if tr.Proxy == nil {
 		t.Fatal("should have Proxy set")
+	}
+}
+
+// TestCreateProxyTransport_EscapesCredentials: credentials are user data;
+// characters like @ : | # must reach the upstream as they are.
+func TestCreateProxyTransport_EscapesCredentials(t *testing.T) {
+	user, pass := "a|b@c", "p:w#1"
+	tr, err := CreateProxyTransport(&models.Proxy{Address: "127.0.0.1:8080", Protocol: "http", Username: &user, Password: &pass})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := tr.Proxy(&http.Request{URL: &url.URL{Scheme: "http", Host: "example.test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPass, _ := u.User.Password()
+	if u.User.Username() != user || gotPass != pass || u.Host != "127.0.0.1:8080" {
+		t.Errorf("proxy URL user %q pass %q host %q", u.User.Username(), gotPass, u.Host)
 	}
 }

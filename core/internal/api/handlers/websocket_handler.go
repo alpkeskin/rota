@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/alpkeskin/rota/core/internal/models"
 	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 	"github.com/alpkeskin/rota/core/pkg/safeworker"
@@ -23,6 +25,7 @@ type WebSocketHandler struct {
 	logger         *logger.Logger
 	allowedOrigins []string
 	upgrader       websocket.Upgrader
+	stats          *sharedStats
 }
 
 // NewWebSocketHandler creates a new WebSocketHandler. allowedOrigins is the
@@ -41,6 +44,12 @@ func NewWebSocketHandler(
 		logger:         log,
 		allowedOrigins: allowedOrigins,
 	}
+	h.stats = &sharedStats{ttl: 5 * time.Second, load: func(ctx context.Context) (any, error) {
+		if dashboardRepo == nil {
+			return nil, nil
+		}
+		return dashboardRepo.GetStats(ctx)
+	}}
 	h.upgrader = websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 1024,
@@ -155,13 +164,9 @@ func (h *WebSocketHandler) DashboardWebSocket(w http.ResponseWriter, r *http.Req
 
 // sendDashboardUpdate sends dashboard statistics to the WebSocket client
 func (h *WebSocketHandler) sendDashboardUpdate(ctx context.Context, conn *websocket.Conn) error {
-	var stats interface{}
-	if h.dashboardRepo != nil {
-		s, err := h.dashboardRepo.GetStats(ctx)
-		if err != nil {
-			return err
-		}
-		stats = s
+	stats, err := h.stats.get(ctx)
+	if err != nil {
+		return err
 	}
 
 	message := map[string]interface{}{
@@ -195,7 +200,6 @@ func (h *WebSocketHandler) LogsWebSocket(w http.ResponseWriter, r *http.Request)
 
 	// Channel for log messages - large buffer to prevent blocking
 	logChan := make(chan interface{}, 10000)
-	defer close(logChan)
 
 	// Filter settings from client
 	var filterLevels []string // empty means all levels
@@ -300,49 +304,25 @@ func (h *WebSocketHandler) LogsWebSocket(w http.ResponseWriter, r *http.Request)
 			filterMutex.RUnlock()
 
 			// Get recent logs ordered by ID ascending to get new logs properly
-			logs, _, err := h.logRepo.GetNewLogs(ctx, lastLogID, 100, currentFilterSource)
+			logs, err := h.logRepo.GetNewLogs(ctx, lastLogID, 100, currentFilterSource)
 			if err != nil {
 				h.logger.Error("failed to get logs", "error", err)
 				continue
 			}
 
-			if len(logs) > 0 {
-				h.logger.Debug("fetched new logs", "count", len(logs), "last_id", lastLogID)
-			}
-
-			// Send new logs
+			send, cursor := logsToSend(logs, currentFilterLevels, lastLogID)
+			lastLogID = cursor
 			sentCount := 0
-			for _, log := range logs {
-				// Apply level filter if set
-				if len(currentFilterLevels) > 0 {
-					matched := false
-					for _, level := range currentFilterLevels {
-						if log.Level == level {
-							matched = true
-							break
-						}
-					}
-					if !matched {
-						continue
-					}
-				}
-
-				// Try to send log, but don't block if channel is full
+			for _, log := range send {
+				// Don't block if the writer is behind: drop rather than stall.
 				select {
 				case logChan <- log:
 					sentCount++
-					if log.ID > lastLogID {
-						lastLogID = log.ID
-					}
 				case <-ctx.Done():
 					h.logger.Info("context cancelled while sending logs")
 					return
 				default:
-					// Channel is full, skip this log but update lastLogID to prevent reprocessing
 					h.logger.Warn("log channel full, dropping log", "log_id", log.ID)
-					if log.ID > lastLogID {
-						lastLogID = log.ID
-					}
 				}
 			}
 
@@ -355,4 +335,47 @@ func (h *WebSocketHandler) LogsWebSocket(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+}
+
+// logsToSend applies the level filter to a page of new logs (ascending by
+// id) and returns the rows to send plus the new cursor. The cursor moves past
+// filtered rows too; otherwise a page of non-matching rows is re-read forever.
+func logsToSend(logs []models.Log, levels []string, cursor int64) ([]models.Log, int64) {
+	if len(logs) == 0 {
+		return nil, cursor
+	}
+	send := logs
+	if len(levels) > 0 {
+		send = make([]models.Log, 0, len(logs))
+		for _, l := range logs {
+			if slices.Contains(levels, l.Level) {
+				send = append(send, l)
+			}
+		}
+	}
+	return send, max(cursor, logs[len(logs)-1].ID)
+}
+
+// sharedStats caches the dashboard stats for ttl so every open tab's 5s
+// ticker shares one run of the heavy query. Errors are not cached.
+type sharedStats struct {
+	mu   sync.Mutex
+	ttl  time.Duration
+	load func(context.Context) (any, error)
+	at   time.Time
+	val  any
+}
+
+func (c *sharedStats) get(ctx context.Context) (any, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() && time.Since(c.at) < c.ttl {
+		return c.val, nil
+	}
+	v, err := c.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.val, c.at = v, time.Now()
+	return v, nil
 }

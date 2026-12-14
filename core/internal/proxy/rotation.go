@@ -244,11 +244,6 @@ func (s *TimeBasedSelector) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// Helper function to load active proxies from database
-func (b *BaseSelector) loadActiveProxies(ctx context.Context) ([]*models.Proxy, error) {
-	return b.loadActiveProxiesWithSettings(ctx, nil)
-}
-
 // Helper function to load active proxies from database with settings filters
 func (b *BaseSelector) loadActiveProxiesWithSettings(ctx context.Context, settings *models.RotationSettings) ([]*models.Proxy, error) {
 	// Get all active and idle proxies (not failed)

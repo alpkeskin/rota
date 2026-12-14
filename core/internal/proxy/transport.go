@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +22,7 @@ var transportCache sync.Map
 // so a credential change produces a different key (AUD-16).
 //
 // It deliberately does NOT include updated_at: that column is bumped on every
-// request (updateProxyStats sets updated_at=NOW()), which would rotate the key on
+// request (the stats flush sets updated_at=NOW()), which would rotate the key on
 // every 30s selector refresh — throwing away warm keep-alive connection pools and
 // leaking orphaned transports into the cache. Credential rotation is instead
 // handled by the explicit ClearTransportCache() wired into proxy Update/Delete.
@@ -52,19 +51,6 @@ func GetOrCreateTransport(p *models.Proxy) (*http.Transport, error) {
 	}
 	actual, _ := transportCache.LoadOrStore(key, t)
 	return actual.(*http.Transport), nil
-}
-
-// InvalidateTransport removes any cached transport(s) for the given proxy,
-// regardless of credentials/version. Callers should invoke this when a proxy is
-// updated or deleted so the next request rebuilds with fresh settings.
-func InvalidateTransport(p *models.Proxy) {
-	prefix := p.Protocol + "://" + p.Address + "|"
-	transportCache.Range(func(k, _ any) bool {
-		if ks, ok := k.(string); ok && strings.HasPrefix(ks, prefix) {
-			transportCache.Delete(ks)
-		}
-		return true
-	})
 }
 
 // ClearTransportCache drops all cached transports.
@@ -97,31 +83,17 @@ func CreateProxyTransport(p *models.Proxy) (*http.Transport, error) {
 		ExpectContinueTimeout: 10 * time.Second,
 	}
 
-	// Parse proxy URL
-	var proxyURL string
-	var authMasked string // For logging (hide credentials)
-
+	// Build the proxy URL; url.UserPassword escapes characters like @ : | #
+	// that credentials may legitimately contain.
+	parsedURL := &url.URL{Scheme: p.Protocol, Host: p.Address}
 	if p.Username != nil && *p.Username != "" {
-		// Username exists, include authentication
-		if p.Password != nil && *p.Password != "" {
-			// Both username and password
-			proxyURL = fmt.Sprintf("%s://%s:%s@%s", p.Protocol, *p.Username, *p.Password, p.Address)
-			authMasked = fmt.Sprintf("%s://[username]:[password]@%s", p.Protocol, p.Address)
-		} else {
-			// Only username (API key), password is empty
-			proxyURL = fmt.Sprintf("%s://%s:@%s", p.Protocol, *p.Username, p.Address)
-			authMasked = fmt.Sprintf("%s://[api_key]:@%s", p.Protocol, p.Address)
+		pass := ""
+		if p.Password != nil {
+			pass = *p.Password
 		}
-	} else {
-		// No authentication
-		proxyURL = fmt.Sprintf("%s://%s", p.Protocol, p.Address)
-		authMasked = proxyURL
+		parsedURL.User = url.UserPassword(*p.Username, pass)
 	}
-
-	parsedURL, err := url.Parse(proxyURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid proxy URL %s: %w", authMasked, err)
-	}
+	proxyURL := parsedURL.String()
 
 	switch p.Protocol {
 	case "http", "https":
@@ -151,7 +123,8 @@ func CreateProxyTransport(p *models.Proxy) (*http.Transport, error) {
 			return nil, fmt.Errorf("failed to create SOCKS5 dialer: %w", err)
 		}
 
-		transport.Dial = dialer.Dial
+		// DialContext lets the request's timeout abort a hung SOCKS handshake.
+		transport.DialContext = dialer.(proxyDialer.ContextDialer).DialContext
 	default:
 		return nil, fmt.Errorf("unsupported proxy protocol: %s", p.Protocol)
 	}

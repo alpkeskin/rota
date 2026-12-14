@@ -224,49 +224,87 @@ func (r *ProxyRepository) Create(ctx context.Context, req models.CreateProxyRequ
 	return &p, nil
 }
 
-// Upsert creates or updates a proxy, returning the result status
-func (r *ProxyRepository) Upsert(ctx context.Context, req models.CreateProxyRequest) (id int, status string, err error) {
-	tags := req.Tags
-	if tags == nil {
-		tags = []string{}
-	}
-	// Check if proxy exists
-	var existingID int
-	checkErr := r.db.Pool.QueryRow(ctx,
-		`SELECT id FROM proxies WHERE address=$1 AND protocol=$2`, req.Address, req.Protocol,
-	).Scan(&existingID)
+// upsertBatchSize bounds one INSERT ... SELECT unnest(...) statement.
+const upsertBatchSize = 1000
 
-	if checkErr == pgx.ErrNoRows {
-		// Insert new
-		insErr := r.db.Pool.QueryRow(ctx,
-			`INSERT INTO proxies (address, protocol, username, password, tags, source_id)
-			 VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-			req.Address, req.Protocol, req.Username, req.Password, tags, req.SourceID,
-		).Scan(&id)
-		if insErr != nil {
-			return 0, "failed", insErr
+// UpsertMany creates or updates proxies in batches (source imports). Existing
+// rows keep their auth/source unless the request sets them; req.Tags is not
+// applied (source lines carry no tags). A rejected batch is retried row by
+// row, so one bad line does not drop the rest. It returns the number of new
+// rows, the number of rejected rows and the first rejection error.
+func (r *ProxyRepository) UpsertMany(ctx context.Context, reqs []models.CreateProxyRequest) (created, failed int, err error) {
+	// One statement cannot touch the same (address, protocol) twice: keep the
+	// last occurrence, which is what the old row-by-row upsert ended with.
+	idx := make(map[[2]string]int, len(reqs))
+	uniq := make([]models.CreateProxyRequest, 0, len(reqs))
+	for _, req := range reqs {
+		k := [2]string{req.Address, req.Protocol}
+		if i, ok := idx[k]; ok {
+			uniq[i] = req
+			continue
 		}
-		return id, "created", nil
-	}
-	if checkErr != nil {
-		return 0, "failed", checkErr
+		idx[k] = len(uniq)
+		uniq = append(uniq, req)
 	}
 
-	// Update existing — update tags/auth/source_id if provided
-	_, updErr := r.db.Pool.Exec(ctx,
-		`UPDATE proxies SET
-			username   = COALESCE($1, username),
-			password   = COALESCE($2, password),
-			tags       = CASE WHEN array_length($3::text[], 1) > 0 THEN $3::text[] ELSE tags END,
-			source_id  = COALESCE($4, source_id),
-			updated_at = NOW()
-		WHERE id = $5`,
-		req.Username, req.Password, tags, req.SourceID, existingID,
-	)
-	if updErr != nil {
-		return existingID, "failed", updErr
+	for start := 0; start < len(uniq); start += upsertBatchSize {
+		chunk := uniq[start:min(start+upsertBatchSize, len(uniq))]
+		n, batchErr := r.upsertBatch(ctx, chunk)
+		if batchErr == nil {
+			created += n
+			continue
+		}
+		if ctx.Err() != nil {
+			return created, failed + len(uniq) - start, ctx.Err()
+		}
+		for i := range chunk {
+			n, rowErr := r.upsertBatch(ctx, chunk[i:i+1])
+			if rowErr != nil {
+				failed++
+				if err == nil {
+					err = fmt.Errorf("%s: %w", chunk[i].Address, rowErr)
+				}
+				continue
+			}
+			created += n
+		}
 	}
-	return existingID, "updated", nil
+	return created, failed, err
+}
+
+func (r *ProxyRepository) upsertBatch(ctx context.Context, reqs []models.CreateProxyRequest) (int, error) {
+	addrs := make([]string, len(reqs))
+	protos := make([]string, len(reqs))
+	users := make([]*string, len(reqs))
+	passes := make([]*string, len(reqs))
+	sources := make([]*int, len(reqs))
+	for i, req := range reqs {
+		addrs[i], protos[i], users[i], passes[i], sources[i] = req.Address, req.Protocol, req.Username, req.Password, req.SourceID
+	}
+	rows, err := r.db.Pool.Query(ctx, `
+		INSERT INTO proxies (address, protocol, username, password, source_id)
+		SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[])
+		ON CONFLICT (address, protocol) DO UPDATE SET
+			username   = COALESCE(EXCLUDED.username, proxies.username),
+			password   = COALESCE(EXCLUDED.password, proxies.password),
+			source_id  = COALESCE(EXCLUDED.source_id, proxies.source_id),
+			updated_at = NOW()
+		RETURNING (xmax = 0)`, addrs, protos, users, passes, sources)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	created := 0
+	for rows.Next() {
+		var inserted bool
+		if err := rows.Scan(&inserted); err != nil {
+			return 0, err
+		}
+		if inserted {
+			created++
+		}
+	}
+	return created, rows.Err()
 }
 
 // DeleteAll removes all proxies from the database. Returns count deleted.
