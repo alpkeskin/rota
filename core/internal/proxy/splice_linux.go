@@ -9,33 +9,33 @@ import (
 )
 
 // trySplice attempts zero-copy transfer using Linux splice(2) syscall.
-// Returns (true, err) if splice was used, (false, nil) if caller should
-// fall back to io.Copy (e.g. non-TCP connections).
-func trySplice(dst, src net.Conn) (bool, error) {
+// Returns (true, bytes written to dst, err) if splice was used, (false, 0, nil)
+// if caller should fall back to io.Copy (e.g. non-TCP connections).
+func trySplice(dst, src net.Conn) (bool, int64, error) {
 	// Both connections must be raw TCP to get file descriptors.
 	srcTCP, ok := src.(*net.TCPConn)
 	if !ok {
-		return false, nil
+		return false, 0, nil
 	}
 	dstTCP, ok := dst.(*net.TCPConn)
 	if !ok {
-		return false, nil
+		return false, 0, nil
 	}
 
 	// Get raw file descriptors via SyscallConn (no dup, keeps non-blocking mode).
 	srcRC, err := srcTCP.SyscallConn()
 	if err != nil {
-		return false, nil
+		return false, 0, nil
 	}
 	dstRC, err := dstTCP.SyscallConn()
 	if err != nil {
-		return false, nil
+		return false, 0, nil
 	}
 
 	// Create a kernel pipe as the intermediate buffer for splice.
 	pipeFDs := make([]int, 2)
 	if err := unix.Pipe2(pipeFDs, unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
-		return false, nil
+		return false, 0, nil
 	}
 	pipeR := pipeFDs[0]
 	pipeW := pipeFDs[1]
@@ -47,27 +47,27 @@ func trySplice(dst, src net.Conn) (bool, error) {
 	unix.IoctlSetInt(pipeR, unix.F_SETPIPE_SZ, 65536) //nolint:errcheck
 
 	var spliceErr error
+	var copied int64
 
 	// The outer Read call gives us the src fd.
 	srcRC.Read(func(srcFD uintptr) bool {
 		// The inner Write call gives us the dst fd.
 		dstRC.Write(func(dstFD uintptr) bool {
-			spliceErr = splicePump(int(srcFD), int(dstFD), pipeR, pipeW)
+			copied, spliceErr = splicePump(int(srcFD), int(dstFD), pipeR, pipeW)
 			return true
 		})
 		return true
 	})
 
-	if spliceErr != nil {
-		return true, spliceErr
-	}
-	return true, nil
+	return true, copied, spliceErr
 }
 
 // splicePump moves data: src → pipeW → pipeR → dst using splice(2).
-// Runs until src returns EOF (n==0) or an error occurs.
-func splicePump(srcFD, dstFD, pipeR, pipeW int) error {
+// Runs until src returns EOF (n==0) or an error occurs. Returns the bytes
+// written to dst.
+func splicePump(srcFD, dstFD, pipeR, pipeW int) (int64, error) {
 	const spliceFlags = unix.SPLICE_F_MOVE | unix.SPLICE_F_NONBLOCK
+	var total int64
 
 	for {
 		// Move data from src socket into the pipe write end.
@@ -75,17 +75,17 @@ func splicePump(srcFD, dstFD, pipeR, pipeW int) error {
 		if err != nil {
 			if err == unix.EAGAIN {
 				if pollErr := pollFD(srcFD, false); pollErr != nil {
-					return pollErr
+					return total, pollErr
 				}
 				continue
 			}
 			if n == 0 {
-				return nil // EOF
+				return total, nil // EOF
 			}
-			return err
+			return total, err
 		}
 		if n == 0 {
-			return nil // EOF — src closed
+			return total, nil // EOF — src closed
 		}
 
 		// Drain the pipe into the dst socket.
@@ -94,13 +94,14 @@ func splicePump(srcFD, dstFD, pipeR, pipeW int) error {
 			if err != nil {
 				if err == unix.EAGAIN {
 					if pollErr := pollFD(dstFD, true); pollErr != nil {
-						return pollErr
+						return total, pollErr
 					}
 					continue
 				}
-				return err
+				return total, err
 			}
 			written += int64(w)
+			total += int64(w)
 		}
 	}
 }

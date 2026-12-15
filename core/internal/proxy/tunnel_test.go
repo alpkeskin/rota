@@ -6,7 +6,9 @@ import (
 	"io"
 	"math/rand"
 	"net"
+	"os"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -198,4 +200,65 @@ func tcpPipe(t *testing.T) (net.Conn, net.Conn) {
 	}
 
 	return clientConn, serverConn
+}
+
+// A gateway that answers and then resets the connection instead of closing it
+// (DataImpulse does this on every tunnel) must report the bytes it sent, and
+// the error must read as a close-time reset.
+func TestBidirectionalCopyCount_ResetAfterData(t *testing.T) {
+	clientConn, proxyClientSide := tcpPipe(t)
+	upstreamConn, proxyUpstreamSide := tcpPipe(t)
+	defer clientConn.Close()
+
+	type result struct {
+		n   int64
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		n, err := BidirectionalCopyCount(proxyClientSide, proxyUpstreamSide)
+		done <- result{n, err}
+	}()
+
+	reply := []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	if _, err := upstreamConn.Write(reply); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(reply))
+	if _, err := io.ReadFull(clientConn, got); err != nil {
+		t.Fatal(err)
+	}
+	// Reset instead of FIN.
+	upstreamConn.(*net.TCPConn).SetLinger(0) //nolint:errcheck
+	upstreamConn.Close()
+	time.Sleep(50 * time.Millisecond)
+	clientConn.Close()
+
+	select {
+	case r := <-done:
+		if r.n != int64(len(reply)) {
+			t.Fatalf("fromUpstream = %d, want %d", r.n, len(reply))
+		}
+		if r.err != nil && !IsCloseReset(r.err) {
+			t.Fatalf("err = %v, want nil or a connection reset", r.err)
+		}
+		if r.err == nil {
+			t.Log("kernel reported a clean close; reset path not exercised on this run")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("BidirectionalCopyCount did not finish")
+	}
+}
+
+func TestIsCloseReset(t *testing.T) {
+	if IsCloseReset(io.EOF) || IsCloseReset(nil) {
+		t.Fatal("EOF/nil are not resets")
+	}
+	opErr := &net.OpError{Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}
+	if !IsCloseReset(opErr) {
+		t.Fatal("wrapped ECONNRESET should be a reset")
+	}
+	if !IsCloseReset(syscall.EPIPE) {
+		t.Fatal("EPIPE should count")
+	}
 }

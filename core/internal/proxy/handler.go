@@ -203,7 +203,11 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 
 	// Bidirectional copy — uses splice(2) on Linux for zero-copy. This blocks
 	// until either direction closes or errors.
-	copyErr := BidirectionalCopy(clientConn, upstreamConn)
+	fromUpstream, copyErr := BidirectionalCopyCount(clientConn, upstreamConn)
+	// Some gateways (DataImpulse, for one) end every tunnel with a connection
+	// reset instead of a FIN. Once the upstream has sent data, that is how the
+	// tunnel closed, not a failed request, so don't fail the proxy for it.
+	tunnelOK := copyErr == nil || (fromUpstream > 0 && IsCloseReset(copyErr))
 
 	// Record the CONNECT outcome based on the copy result: a tunnel that fails
 	// immediately must not be logged as a success (AUD-37). A healthy tunnel
@@ -213,12 +217,12 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 			ProxyID:      proxyID,
 			RequestedURL: "CONNECT://" + host,
 			Method:       "CONNECT",
-			Success:      copyErr == nil,
+			Success:      tunnelOK,
 			ResponseTime: duration,
 			StatusCode:   200,
 			Timestamp:    startTime,
 		}
-		if copyErr != nil {
+		if !tunnelOK {
 			record.ErrorMessage = copyErr.Error()
 		}
 		h.tracker.RecordRequest(context.Background(), record) //nolint:errcheck
