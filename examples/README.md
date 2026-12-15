@@ -6,7 +6,7 @@ Each script sends traffic through Rota's proxy port and shows the same three thi
 - **A country:** `alice-country-us` asks for an exit in the US.
 - **A sticky session:** `alice-session-<id>-ttl-10m` keeps one exit IP for 10 minutes.
 
-Country and session only work through pools that contain a residential gateway that supports them (Byteful, or a Custom gateway with a matching template). See [Residential targeting](../README.md#residential-targeting). Plain proxy lists still rotate, but a targeted request through them gets a `502` that names the missing key.
+Country and session only work through pools that contain a residential gateway that supports them (Byteful, Evomi, or a Custom gateway with a matching template). See [Residential targeting](../README.md#residential-targeting). Plain proxy lists still rotate, but a targeted request through them gets a `502` that names the missing key.
 
 ## Before you run
 

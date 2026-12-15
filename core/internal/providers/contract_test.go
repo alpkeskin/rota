@@ -74,6 +74,7 @@ func TestProviderContract(t *testing.T) {
 func exampleConfig(t *testing.T, id string) json.RawMessage {
 	cfg, ok := map[string]string{
 		"byteful": `{"public_key":"a","private_key":"b","proxy_types":["residential","mobile"]}`,
+		"evomi":   `{"api_key":"a","proxy_types":["residential","mobile"]}`,
 		"gateway": gatewayExample,
 	}[id]
 	if !ok {
@@ -119,11 +120,11 @@ func TestListOrder(t *testing.T) {
 	t.Cleanup(func() { delete(registry, "aa-test") })
 
 	infos := List()
-	if infos[0].ID != "byteful" {
-		t.Fatalf("sponsor must come first, got %q", infos[0].ID)
+	if infos[0].ID != "byteful" || infos[1].ID != "evomi" {
+		t.Fatalf("sponsors must come first by name, got %q, %q", infos[0].ID, infos[1].ID)
 	}
-	if infos[1].ID != "aa-test" {
-		t.Fatalf("non-sponsors follow by name, got %q", infos[1].ID)
+	if infos[2].ID != "aa-test" {
+		t.Fatalf("non-sponsors follow by name, got %q", infos[2].ID)
 	}
 }
 
