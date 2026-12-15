@@ -63,6 +63,19 @@ More languages and tools: [Use it from your code](#-use-it-from-your-code).
     <a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship" target="_blank">Byteful</a> supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code ROTA10: 10% off residential proxies.
     </td>
   </tr>
+  <tr>
+    <td width="200">
+      <a href="https://evomi.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship" target="_blank" title="Swiss-quality residential, mobile, datacenter and static residential proxies">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="static/sponsors/evomi-dark.svg">
+          <img src="static/sponsors/evomi-light.svg" width="200" alt="Evomi">
+        </picture>
+      </a>
+    </td>
+    <td>
+    <a href="https://evomi.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship" target="_blank">Evomi</a> offers Swiss-quality residential, mobile, datacenter and static residential proxies, plus scraping APIs. Use code ROTA5: 5% off.
+    </td>
+  </tr>
 </table>
 
 <i><sub>Do you want to show your ad here? Become a sponsor [here](https://github.com/sponsors/alpkeskin).</sub></i>
@@ -86,7 +99,7 @@ More languages and tools: [Use it from your code](#-use-it-from-your-code).
 <td width="50%" valign="top">
 
 **📥 Sources & GeoIP**
-- Provider integrations: import from your [Byteful](#integrations) account with an API key
+- Provider integrations: import from your [Byteful](#integrations) or [Evomi](#integrations) account with an API key
 - Remote `ip:port` lists fetched on a per-source schedule
 - Per-source protocol and stale-proxy cleanup
 - Country / region / city / ISP via ip-api.com or a local MaxMind DB
@@ -415,6 +428,7 @@ them masked, and leaving them empty on edit keeps the stored ones.
 | Provider | Proxy types | Notes |
 |---|---|---|
 | [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | ISP, datacenter, residential, mobile | Targeting and balance. See below. Code ROTA10: 10% off residential |
+| [Evomi](https://evomi.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | Residential (premium, core), mobile, datacenter, static residential | Targeting and balance. See below. Code ROTA5: 5% off |
 | Custom gateway | Any provider's residential gateway | Targeting through templates, no code. See [Residential targeting](#residential-targeting) |
 
 **Byteful**
@@ -433,6 +447,23 @@ them masked, and leaving them empty on edit keeps the stored ones.
   and ISP/datacenter plan expiry, read every 15 minutes (**⌄ → Refresh
   balance** reads it now). The credit is shown without a currency, because the
   Byteful API does not name one.
+
+**Evomi**
+
+- Key: copy your API key from **Settings → API**.
+- **Residential / Mobile / Datacenter:** one rotating gateway entry per
+  product (`premium-residential.evomi.com`, `core-residential.evomi.com`,
+  `mp.evomi.com`, `dcp.evomi.com`; credentials and ports come from the API).
+  Evomi picks a new exit IP per request, optionally limited to one country.
+  Clients can ask for a country, city or sticky session per request (see
+  [Residential targeting](#residential-targeting)); session ids outside
+  Evomi's 6 to 10 characters are hashed, and the session lifetime is capped
+  at 24 hours. Add the gateways to pools by hand or by tag, as GeoIP gives
+  hostnames no country.
+- **Static residential:** every rented IP is imported with its own address
+  on its gateway server.
+- **Balance:** the source row shows traffic left per product and the static
+  residential plan expiry.
 
 Each gateway address belongs to one source: adding a second source for the
 same gateway, from any provider, is refused with the name of the source that
