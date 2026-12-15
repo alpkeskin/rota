@@ -204,10 +204,10 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 	// Bidirectional copy — uses splice(2) on Linux for zero-copy. This blocks
 	// until either direction closes or errors.
 	fromUpstream, copyErr := BidirectionalCopyCount(clientConn, upstreamConn)
-	// Some gateways (DataImpulse, for one) end every tunnel with a connection
-	// reset instead of a FIN. Once the upstream has sent data, that is how the
-	// tunnel closed, not a failed request, so don't fail the proxy for it.
-	tunnelOK := copyErr == nil || (fromUpstream > 0 && IsCloseReset(copyErr))
+	// Only the upstream side's failures count against the proxy, and a reset
+	// after the upstream sent data is how some gateways (DataImpulse, for one)
+	// close a tunnel. See TunnelSucceeded.
+	tunnelOK := TunnelSucceeded(fromUpstream, copyErr)
 
 	// Record the CONNECT outcome based on the copy result: a tunnel that fails
 	// immediately must not be logged as a success (AUD-37). A healthy tunnel

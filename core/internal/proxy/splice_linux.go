@@ -64,7 +64,8 @@ func trySplice(dst, src net.Conn) (bool, int64, error) {
 
 // splicePump moves data: src → pipeW → pipeR → dst using splice(2).
 // Runs until src returns EOF (n==0) or an error occurs. Returns the bytes
-// written to dst.
+// written to dst; an error is a *copyError saying whether the src read or the
+// dst write failed.
 func splicePump(srcFD, dstFD, pipeR, pipeW int) (int64, error) {
 	const spliceFlags = unix.SPLICE_F_MOVE | unix.SPLICE_F_NONBLOCK
 	var total int64
@@ -75,14 +76,14 @@ func splicePump(srcFD, dstFD, pipeR, pipeW int) (int64, error) {
 		if err != nil {
 			if err == unix.EAGAIN {
 				if pollErr := pollFD(srcFD, false); pollErr != nil {
-					return total, pollErr
+					return total, &copyError{err: pollErr}
 				}
 				continue
 			}
 			if n == 0 {
 				return total, nil // EOF
 			}
-			return total, err
+			return total, &copyError{err: err}
 		}
 		if n == 0 {
 			return total, nil // EOF — src closed
@@ -94,11 +95,11 @@ func splicePump(srcFD, dstFD, pipeR, pipeW int) (int64, error) {
 			if err != nil {
 				if err == unix.EAGAIN {
 					if pollErr := pollFD(dstFD, true); pollErr != nil {
-						return total, pollErr
+						return total, &copyError{write: true, err: pollErr}
 					}
 					continue
 				}
-				return total, err
+				return total, &copyError{write: true, err: err}
 			}
 			written += int64(w)
 			total += int64(w)
