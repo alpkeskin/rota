@@ -122,7 +122,7 @@ func TestProxyHandlerTestManualImmediate(t *testing.T) {
 	settingsRepo := repository.NewSettingsRepository(&database.DB{Pool: pool})
 	tracker := proxy.NewUsageTracker(repo)
 	healthChecker := proxy.NewHealthChecker(repo, settingsRepo, tracker, logger.New("error"))
-	handler := NewProxyHandler(repo, healthChecker, logger.New("error"))
+	handler := NewProxyHandler(repo, healthChecker, nil, logger.New("error"))
 
 	var id int
 	err := pool.QueryRow(ctx,
