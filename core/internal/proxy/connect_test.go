@@ -552,3 +552,29 @@ func TestRemoveHopByHopHeadersHonoursConnection(t *testing.T) {
 		t.Fatalf("headers after strip: %v", req.Header)
 	}
 }
+
+// An https upstream is a *tls.Conn: the tunnel must still end when the client
+// hangs up, or every closed client leaks a connection.
+func TestBidirectionalCopy_TLSUpstreamEndsWhenClientCloses(t *testing.T) {
+	ln := startTLSConnectProxy(t, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	defer ln.Close()
+	upstream, err := connectViaHTTPStandalone(&models.Proxy{Address: ln.Addr().String(), Protocol: "https"}, "example.com:443", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	client, proxySide := net.Pipe()
+	defer proxySide.Close()
+
+	done := make(chan struct{})
+	go func() {
+		BidirectionalCopyCount(proxySide, upstream) //nolint:errcheck
+		close(done)
+	}()
+	client.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tunnel still open after the client closed")
+	}
+}

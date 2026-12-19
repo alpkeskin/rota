@@ -32,7 +32,7 @@ func BidirectionalCopyCount(client, upstream net.Conn) (int64, error) {
 		fromUpstream, clientErr = copyOneDirection(client, upstream, SideClient, SideUpstream)
 		// When upstream closes or errors, half-close the client write side
 		// so the client knows there's no more data coming.
-		if tc, ok := client.(*net.TCPConn); ok {
+		if tc, ok := client.(interface{ CloseWrite() error }); ok {
 			tc.CloseWrite() //nolint:errcheck
 		}
 	}()
@@ -42,7 +42,7 @@ func BidirectionalCopyCount(client, upstream net.Conn) (int64, error) {
 		defer wg.Done()
 		_, upstreamErr = copyOneDirection(upstream, client, SideUpstream, SideClient)
 		// When client closes or errors, half-close the upstream write side.
-		if tc, ok := upstream.(*net.TCPConn); ok {
+		if tc, ok := upstream.(interface{ CloseWrite() error }); ok {
 			tc.CloseWrite() //nolint:errcheck
 		}
 	}()
