@@ -76,6 +76,16 @@ More languages and tools: [Use it from your code](#-use-it-from-your-code).
     <a href="https://evomi.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship" target="_blank">Evomi</a> offers Swiss-quality residential, mobile, datacenter and static residential proxies, plus scraping APIs. Use code ROTA5: 5% off.
     </td>
   </tr>
+  <tr>
+    <td width="200">
+      <a href="https://www.rapidproxy.io/?ref=alpkn" target="_blank" title="90M+ residential IPs across 195+ countries">
+        <img src="static/sponsors/rapidproxy.svg" width="200" alt="RapidProxy">
+      </a>
+    </td>
+    <td>
+    <a href="https://www.rapidproxy.io/?ref=alpkn" target="_blank">RapidProxy</a> offers 90M+ residential IPs across 195+ countries, starting at $0.55/GB. Enjoy rotating & sticky sessions, HTTP(S)/SOCKS5, flexible geo-targeting, and non-expiring traffic. Use code RAPID10: 10% off.
+    </td>
+  </tr>
 </table>
 
 <i><sub>Do you want to show your ad here? Become a sponsor [here](https://github.com/sponsors/alpkeskin).</sub></i>
@@ -99,7 +109,7 @@ More languages and tools: [Use it from your code](#-use-it-from-your-code).
 <td width="50%" valign="top">
 
 **📥 Sources & GeoIP**
-- Provider integrations: import from your [Byteful](#integrations) or [Evomi](#integrations) account with an API key
+- Provider integrations: import from your [Byteful](#integrations) or [Evomi](#integrations) account with an API key, or connect a [RapidProxy](#integrations) sub-account
 - Remote `ip:port` lists fetched on a per-source schedule
 - Per-source protocol and stale-proxy cleanup
 - Country / region / city / ISP via ip-api.com or a local MaxMind DB
@@ -429,6 +439,7 @@ them masked, and leaving them empty on edit keeps the stored ones.
 |---|---|---|
 | [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | ISP, datacenter, residential, mobile | Targeting and balance. See below. Code ROTA10: 10% off residential |
 | [Evomi](https://evomi.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=rota_github_sponsorship) 💎 | Residential (premium, core), mobile, datacenter, static residential | Targeting and balance. See below. Code ROTA5: 5% off |
+| [RapidProxy](https://www.rapidproxy.io/?ref=alpkn) 💎 | Rotating residential | Targeting. See below. Code RAPID10: 10% off |
 | Custom gateway | Any provider's residential gateway | Targeting through templates, no code. See [Residential targeting](#residential-targeting) |
 
 **Byteful**
@@ -464,6 +475,21 @@ them masked, and leaving them empty on edit keeps the stored ones.
   on its gateway server.
 - **Balance:** the source row shows traffic left per product and the static
   residential plan expiry.
+
+**RapidProxy**
+
+- Credentials: create a sub-account under **Rotating Residential Proxies → Use
+  Proxy → Sub-account list** and enter its username and password, not your
+  login email.
+- **Residential:** one rotating gateway entry on the server you choose
+  (`us`, `eu` or `as.rapidproxy.io:5001`, HTTP or SOCKS5), optionally limited
+  to one country. Clients can ask for a country, city or sticky session per
+  request (see [Residential targeting](#residential-targeting)). RapidProxy may
+  answer a city request from somewhere nearby or elsewhere in the country.
+  Session ids that aren't 8 digits are hashed, and a session lasts 10 minutes unless the
+  client sets a `ttl`, up to 3 hours. Add the gateway to pools by hand or by
+  tag, as GeoIP gives hostnames no country.
+- **Balance:** not shown; check your traffic in the RapidProxy dashboard.
 
 Each gateway address belongs to one source: adding a second source for the
 same gateway, from any provider, is refused with the name of the source that

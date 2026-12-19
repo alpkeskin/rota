@@ -28,7 +28,7 @@ services:
       dockerfile: Dockerfile
       args:
         # Reported by /health. Bump with each release tag; ROTA_VERSION overrides.
-        VERSION: ${ROTA_VERSION:-v3.0.1}
+        VERSION: ${ROTA_VERSION:-v3.0.2}
     container_name: rota-core
     restart: unless-stopped
     volumes:
