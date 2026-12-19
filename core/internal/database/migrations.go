@@ -634,7 +634,23 @@ var migrations = []Migration{
 			ALTER TABLE proxy_users ADD COLUMN IF NOT EXISTS allow_mcp BOOLEAN NOT NULL DEFAULT false;
 		`,
 		Down: `
-			ALTER TABLE proxy_users DROP COLUMN IF EXISTS allow_mcp;
+			ALTER TABLE proxy_users DROP COLUMN IF NOT EXISTS allow_mcp;
+		`,
+	},
+	{
+		Version:     32,
+		Description: "Protocol filters for pools (cross-cutting restriction on proxy protocol)",
+		Up: `
+			CREATE TABLE IF NOT EXISTS pool_protocol_filters (
+				id       SERIAL PRIMARY KEY,
+				pool_id  INTEGER NOT NULL REFERENCES proxy_pools(id) ON DELETE CASCADE,
+				protocol VARCHAR(10) NOT NULL,
+				UNIQUE (pool_id, protocol)
+			);
+			CREATE INDEX IF NOT EXISTS idx_pool_protocol_filters_pool_id ON pool_protocol_filters(pool_id);
+		`,
+		Down: `
+			DROP TABLE IF EXISTS pool_protocol_filters;
 		`,
 	},
 }
