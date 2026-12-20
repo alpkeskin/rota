@@ -189,7 +189,8 @@ func TestRecordHealthCheckConsecutiveFailures(t *testing.T) {
 
 	check := func(success bool) {
 		t.Helper()
-		if err := db.Tracker.RecordHealthCheck(ctx, id, success, 10, "boom"); err != nil {
+		// Disabled quarantine policy: legacy 3-consecutive-failure semantics.
+		if err := db.Tracker.RecordHealthCheck(ctx, id, success, 10, "boom", QuarantinePolicy{}); err != nil {
 			t.Fatalf("RecordHealthCheck: %v", err)
 		}
 	}

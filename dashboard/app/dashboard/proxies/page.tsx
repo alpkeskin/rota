@@ -472,6 +472,7 @@ function ProxiesPage() {
             { value: "", label: "All statuses" },
             { value: "active", label: "Active" },
             { value: "failed", label: "Failed" },
+            { value: "quarantined", label: "Quarantined" },
             { value: "idle", label: "Idle" },
           ]}
         />

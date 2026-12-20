@@ -653,6 +653,25 @@ var migrations = []Migration{
 			DROP TABLE IF EXISTS pool_protocol_filters;
 		`,
 	},
+	{
+		Version:     33,
+		Description: "Proxy quarantine: tracking columns and settings row",
+		Up: `
+			ALTER TABLE proxies ADD COLUMN IF NOT EXISTS quarantined_at timestamptz;
+			ALTER TABLE proxies ADD COLUMN IF NOT EXISTS quarantine_successes INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE proxies ADD COLUMN IF NOT EXISTS quarantine_failures INTEGER NOT NULL DEFAULT 0;
+
+			INSERT INTO settings (key, value) VALUES
+			('quarantine', '{"enabled": true, "trigger_threshold": 3, "recheck_interval_seconds": 60, "recover_successes": 2, "escalate_failures": 5, "failure_status_codes": [407, 502, 503, 504], "signature_status_codes": [403, 500], "server_signatures": ["mikrotik", "squid"]}'::jsonb)
+			ON CONFLICT (key) DO NOTHING;
+		`,
+		Down: `
+			ALTER TABLE proxies DROP COLUMN IF EXISTS quarantined_at;
+			ALTER TABLE proxies DROP COLUMN IF EXISTS quarantine_successes;
+			ALTER TABLE proxies DROP COLUMN IF EXISTS quarantine_failures;
+			DELETE FROM settings WHERE key = 'quarantine';
+		`,
+	},
 }
 
 // Migrate runs all pending migrations

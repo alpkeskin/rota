@@ -66,8 +66,10 @@ func (ps *PoolSelector) Refresh(ctx context.Context) error {
 	query := `
 		SELECT p.id, p.address, p.protocol, p.username, p.password,
 		       p.status, p.requests, p.successful_requests, p.failed_requests,
-		       p.avg_response_time, p.last_check, p.last_error, p.created_at, p.updated_at,
-		       s.id, s.provider, s.provider_config
+	       p.avg_response_time, p.last_check, p.last_error,
+	       p.quarantined_at, p.quarantine_successes, p.quarantine_failures,
+	       p.created_at, p.updated_at,
+	       s.id, s.provider, s.provider_config
 		FROM proxies p
 		JOIN pool_proxies pp ON pp.proxy_id = p.id
 		LEFT JOIN proxy_sources s ON s.id = p.source_id
@@ -98,7 +100,9 @@ func (ps *PoolSelector) Refresh(ctx context.Context) error {
 		err := rows.Scan(
 			&p.ID, &p.Address, &p.Protocol, &p.Username, &p.Password,
 			&p.Status, &p.Requests, &p.SuccessfulRequests, &p.FailedRequests,
-			&p.AvgResponseTime, &p.LastCheck, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
+			&p.AvgResponseTime, &p.LastCheck, &p.LastError,
+			&p.QuarantinedAt, &p.QuarantineSuccesses, &p.QuarantineFailures,
+			&p.CreatedAt, &p.UpdatedAt,
 			&srcID, &provider, &cfg,
 		)
 		if err != nil {

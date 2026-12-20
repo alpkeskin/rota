@@ -163,6 +163,7 @@ func (r *ProxyRepository) GetByID(ctx context.Context, id int) (*models.Proxy, e
 			id, address, protocol, username, password, status,
 			requests, successful_requests, failed_requests,
 			avg_response_time, last_check, last_error,
+			quarantined_at, quarantine_successes, quarantine_failures,
 			country_code, country_name, region_name, city_name, isp,
 			COALESCE(tags, '{}') AS tags,
 			created_at, updated_at
@@ -175,6 +176,7 @@ func (r *ProxyRepository) GetByID(ctx context.Context, id int) (*models.Proxy, e
 		&p.ID, &p.Address, &p.Protocol, &p.Username, &p.Password, &p.Status,
 		&p.Requests, &p.SuccessfulRequests, &p.FailedRequests,
 		&p.AvgResponseTime, &p.LastCheck, &p.LastError,
+		&p.QuarantinedAt, &p.QuarantineSuccesses, &p.QuarantineFailures,
 		&p.CountryCode, &p.CountryName, &p.RegionName, &p.CityName, &p.ISP,
 		&p.Tags,
 		&p.CreatedAt, &p.UpdatedAt,

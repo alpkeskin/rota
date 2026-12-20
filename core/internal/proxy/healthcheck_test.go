@@ -121,13 +121,13 @@ func TestHealthCheckStrictTLS(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h.setSettings(&models.HealthCheckSettings{
+			h.setSettings(&models.Settings{HealthCheck: models.HealthCheckSettings{
 				Timeout:   5,
 				Workers:   1,
 				URL:       ts.URL,
 				Status:    http.StatusOK,
 				StrictTLS: tc.strict,
-			})
+			}})
 
 			result, err := h.CheckProxy(context.Background(), &models.Proxy{
 				ID:       1,
@@ -198,9 +198,9 @@ func TestCheckProxyManualImmediate(t *testing.T) {
 	// a previously 'failed' status.
 	liveAddr, targetURL := newLiveProxyTarget(t)
 	liveID := insertTestProxy(t, db.Pool, "10.0.0.10:8080", "failed")
-	h.setSettings(&models.HealthCheckSettings{
+	h.setSettings(&models.Settings{HealthCheck: models.HealthCheckSettings{
 		Timeout: 5, Workers: 1, URL: targetURL, Status: http.StatusOK,
-	})
+	}})
 
 	res, err := h.CheckProxy(context.Background(), &models.Proxy{
 		ID: liveID, Address: liveAddr, Protocol: "http",
@@ -248,9 +248,9 @@ func TestCheckProxyPeriodicConsecutive(t *testing.T) {
 	deadAddr := deadProxyAddress(t)
 	id := insertTestProxy(t, db.Pool, "10.0.0.12:8080", "active")
 	dead := &models.Proxy{ID: id, Address: deadAddr, Protocol: "http"}
-	h.setSettings(&models.HealthCheckSettings{
+	h.setSettings(&models.Settings{HealthCheck: models.HealthCheckSettings{
 		Timeout: 5, Workers: 1, URL: "http://127.0.0.1:9", Status: http.StatusOK,
-	})
+	}})
 
 	fail := func() {
 		t.Helper()
@@ -279,9 +279,9 @@ func TestCheckProxyPeriodicConsecutive(t *testing.T) {
 
 	// Success through a live target: reactivates and resets the counter.
 	liveAddr, targetURL := newLiveProxyTarget(t)
-	h.setSettings(&models.HealthCheckSettings{
+	h.setSettings(&models.Settings{HealthCheck: models.HealthCheckSettings{
 		Timeout: 5, Workers: 1, URL: targetURL, Status: http.StatusOK,
-	})
+	}})
 	res, err := h.CheckProxy(context.Background(), &models.Proxy{
 		ID: id, Address: liveAddr, Protocol: "http",
 	}, false)

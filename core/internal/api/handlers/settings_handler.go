@@ -41,6 +41,7 @@ func (h *SettingsHandler) SetOnUpdate(fn func(ctx context.Context)) {
 }
 
 // Get handles getting current configuration
+//
 //	@Summary		Get settings
 //	@Description	Get current system configuration
 //	@Tags			settings
@@ -63,6 +64,7 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // Update handles updating configuration
+//
 //	@Summary		Update settings
 //	@Description	Update system configuration
 //	@Tags			settings
@@ -136,6 +138,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 // Reset handles resetting configuration to defaults
+//
 //	@Summary		Reset settings
 //	@Description	Reset configuration to default values
 //	@Tags			settings
@@ -223,6 +226,23 @@ func (h *SettingsHandler) validateSettings(s *models.Settings) error {
 	}
 	if s.LogRetention.CleanupIntervalHours < 1 {
 		return fmt.Errorf("log_retention.cleanup_interval_hours must be at least 1")
+	}
+
+	// Quarantine thresholds only matter while enabled; a disabled section may
+	// carry zeros (e.g. a client that never learned about it).
+	if s.Quarantine.Enabled {
+		if s.Quarantine.TriggerThreshold < 1 || s.Quarantine.TriggerThreshold > 10 {
+			return fmt.Errorf("quarantine.trigger_threshold must be between 1 and 10")
+		}
+		if s.Quarantine.RecheckIntervalSeconds < 5 || s.Quarantine.RecheckIntervalSeconds > 3600 {
+			return fmt.Errorf("quarantine.recheck_interval_seconds must be between 5 and 3600")
+		}
+		if s.Quarantine.RecoverSuccesses < 1 || s.Quarantine.RecoverSuccesses > 10 {
+			return fmt.Errorf("quarantine.recover_successes must be between 1 and 10")
+		}
+		if s.Quarantine.EscalateFailures < 1 || s.Quarantine.EscalateFailures > 100 {
+			return fmt.Errorf("quarantine.escalate_failures must be between 1 and 100")
+		}
 	}
 
 	return nil

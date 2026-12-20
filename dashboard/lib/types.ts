@@ -149,6 +149,16 @@ export interface Settings {
     min_success_rate: number
     cleanup_interval_hours: number
   }
+  quarantine: {
+    enabled: boolean
+    trigger_threshold: number
+    recheck_interval_seconds: number
+    recover_successes: number
+    escalate_failures: number
+    failure_status_codes: number[]
+    signature_status_codes: number[]
+    server_signatures: string[]
+  }
   geoip: {
     provider: "ip-api" | "maxmind"
     maxmind_license_key: string
