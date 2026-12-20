@@ -350,6 +350,7 @@ export interface ProxyPool {
   isp_filters?: string[]
   tag_filters?: string[]
   default_target?: PoolTarget
+  protocol_filters?: string[]
   created_at: string
   updated_at: string
 }
@@ -499,6 +500,7 @@ export interface CreatePoolRequest {
   geo_filters?: GeoFilter[]
   isp_filters?: string[]
   tag_filters?: string[]
+  protocol_filters?: string[]
   rotation_method: "roundrobin" | "random" | "stick"
   stick_count: number
   health_check_url?: string
