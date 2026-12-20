@@ -149,6 +149,16 @@ export interface Settings {
     min_success_rate: number
     cleanup_interval_hours: number
   }
+  quarantine: {
+    enabled: boolean
+    trigger_threshold: number
+    recheck_interval_seconds: number
+    recover_successes: number
+    escalate_failures: number
+    failure_status_codes: number[]
+    signature_status_codes: number[]
+    server_signatures: string[]
+  }
   geoip: {
     provider: "ip-api" | "maxmind"
     maxmind_license_key: string
@@ -350,6 +360,7 @@ export interface ProxyPool {
   isp_filters?: string[]
   tag_filters?: string[]
   default_target?: PoolTarget
+  protocol_filters?: string[]
   created_at: string
   updated_at: string
 }
@@ -499,6 +510,7 @@ export interface CreatePoolRequest {
   geo_filters?: GeoFilter[]
   isp_filters?: string[]
   tag_filters?: string[]
+  protocol_filters?: string[]
   rotation_method: "roundrobin" | "random" | "stick"
   stick_count: number
   health_check_url?: string

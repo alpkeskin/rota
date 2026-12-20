@@ -61,6 +61,21 @@ func openTestDB(t *testing.T) *testDB {
 			created_at TIMESTAMP NOT NULL DEFAULT NOW(),
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 		);
+		ALTER TABLE proxies ADD COLUMN IF NOT EXISTS quarantined_at timestamptz;
+		ALTER TABLE proxies ADD COLUMN IF NOT EXISTS quarantine_successes INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE proxies ADD COLUMN IF NOT EXISTS quarantine_failures INTEGER NOT NULL DEFAULT 0;
+		CREATE TABLE IF NOT EXISTS proxy_requests (
+			id BIGSERIAL,
+			timestamp TIMESTAMP NOT NULL DEFAULT NOW(),
+			proxy_id INTEGER REFERENCES proxies(id) ON DELETE CASCADE,
+			proxy_address VARCHAR(255) NOT NULL,
+			method VARCHAR(10) NOT NULL,
+			url TEXT,
+			status_code INTEGER,
+			response_time INTEGER,
+			success BOOLEAN NOT NULL,
+			error TEXT
+		);
 	`
 	if _, err := pool.Exec(ctx, createProxies); err != nil {
 		t.Fatalf("create proxies table: %v", err)

@@ -129,9 +129,13 @@ func New(
 	// INSERT+UPDATE round-trips on the hot path).
 	tracker := NewUsageTracker(proxyRepo)
 	tracker.StartBatchWriter(log)
+	// Consecutive-failure threshold target for live-traffic accounting:
+	// 'quarantined' while the circuit breaker is enabled, 'failed' legacy.
+	tracker.SetFailPolicy(QuarantineTargetStatus(settings.Quarantine), settings.Quarantine.TriggerThreshold)
 
 	// Create upstream proxy handler
 	handler := NewUpstreamProxyHandler(selector, tracker, &settings.Rotation, log)
+	handler.setQuarantine(&settings.Quarantine)
 
 	// Create middlewares
 	authMiddleware := NewAuthMiddleware(settings.Authentication)
@@ -281,6 +285,8 @@ func (s *Server) ReloadSettings(ctx context.Context) error {
 
 	// Update handler settings (guarded swap — AUD-9).
 	s.handler.setSettings(&settings.Rotation)
+	s.handler.setQuarantine(&settings.Quarantine)
+	s.tracker.SetFailPolicy(QuarantineTargetStatus(settings.Quarantine), settings.Quarantine.TriggerThreshold)
 
 	// Recreate selector if rotation method changed
 	newSelector, err := NewProxySelector(s.proxyRepo, &settings.Rotation)

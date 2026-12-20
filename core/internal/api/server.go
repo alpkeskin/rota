@@ -265,6 +265,13 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	poolSvc.Start(svcCtx)
 	alertWatcher.Start(svcCtx)
 
+	// Quarantine monitor: fast re-check of quarantined proxies (circuit
+	// breaker recovery/escalation), independent of the per-pool health-check
+	// crons. Shares the HealthChecker, so all check types advance the same
+	// state machine.
+	quarantineMon := proxy.NewQuarantineMonitor(healthChecker, proxyRepo, settingsRepo, log)
+	quarantineMon.Start(svcCtx)
+
 	// NOTE: global StartPeriodicHealthCheck is intentionally NOT started.
 	// Its 60s timeout was too lenient and kept flapping pool-marked 'failed'
 	// proxies back to 'active', returning dead proxies to rotation.

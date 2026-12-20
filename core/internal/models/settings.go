@@ -10,6 +10,7 @@ type Settings struct {
 	HealthCheck    HealthCheckSettings    `json:"healthcheck"`
 	LogRetention   LogRetentionSettings   `json:"log_retention"`
 	ProxyCleanup   ProxyCleanupSettings   `json:"proxy_cleanup"`
+	Quarantine     QuarantineSettings     `json:"quarantine"`
 	GeoIP          GeoIPSettings          `json:"geoip"`
 }
 
@@ -57,6 +58,26 @@ type HealthCheckSettings struct {
 	Status    int      `json:"status"`
 	Headers   []string `json:"headers"`
 	StrictTLS bool     `json:"strict_tls"` // Enable real TLS certificate validation during health checks
+}
+
+// QuarantineSettings represents the proxy quarantine (circuit breaker)
+// configuration. A proxy that accumulates TriggerThreshold consecutive
+// proxy-side failures in live traffic is moved to 'quarantined' (out of
+// rotation). A background monitor re-checks quarantined proxies every
+// RecheckIntervalSeconds: RecoverSuccesses consecutive successes return the
+// proxy to 'active', EscalateFailures consecutive failures escalate it to
+// 'failed'. FailureStatusCodes are always counted as proxy-side failures;
+// SignatureStatusCodes only count when the response Server header carries one
+// of ServerSignatures (so a site's own 403/500 doesn't blame the proxy).
+type QuarantineSettings struct {
+	Enabled                bool     `json:"enabled"`
+	TriggerThreshold       int      `json:"trigger_threshold"`
+	RecheckIntervalSeconds int      `json:"recheck_interval_seconds"`
+	RecoverSuccesses       int      `json:"recover_successes"`
+	EscalateFailures       int      `json:"escalate_failures"`
+	FailureStatusCodes     []int    `json:"failure_status_codes"`
+	SignatureStatusCodes   []int    `json:"signature_status_codes"`
+	ServerSignatures       []string `json:"server_signatures"`
 }
 
 // LogRetentionSettings represents log retention and cleanup configuration

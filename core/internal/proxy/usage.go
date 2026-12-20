@@ -41,14 +41,45 @@ type UsageTracker struct {
 	closed   atomic.Bool
 	dropped  atomic.Int64
 	logger   *logger.Logger
+	// failPolicy is the consecutive-failure threshold policy for the batch stat
+	// writer: which status to flip a proxy to ('quarantined' with the circuit
+	// breaker enabled, 'failed' legacy) and at how many trailing failures.
+	// Hot-swapped by Server.ReloadSettings while flush goroutines read it.
+	failPolicy atomic.Value // failPolicyValue
+}
+
+type failPolicyValue struct {
+	status    string
+	threshold int
 }
 
 // NewUsageTracker creates a new usage tracker. It writes synchronously until
 // StartBatchWriter is called.
 func NewUsageTracker(repo *repository.ProxyRepository) *UsageTracker {
-	return &UsageTracker{
+	t := &UsageTracker{
 		repo: repo,
 	}
+	t.failPolicy.Store(failPolicyValue{status: "failed", threshold: 3})
+	return t
+}
+
+// SetFailPolicy hot-swaps the threshold policy used by the batch stat writer.
+// A non-positive threshold falls back to the legacy value of 3.
+func (t *UsageTracker) SetFailPolicy(status string, threshold int) {
+	if threshold < 1 {
+		threshold = 3
+	}
+	if status == "" {
+		status = "failed"
+	}
+	t.failPolicy.Store(failPolicyValue{status: status, threshold: threshold})
+}
+
+func (t *UsageTracker) getFailPolicy() failPolicyValue {
+	if v, ok := t.failPolicy.Load().(failPolicyValue); ok && v.status != "" {
+		return v
+	}
+	return failPolicyValue{status: "failed", threshold: 3}
 }
 
 // StartBatchWriter enables asynchronous batched stat writes. Idempotent.
@@ -199,7 +230,11 @@ func aggregateRecords(batch []RequestRecord) (order []int, aggs map[int]*proxyAg
 // update. It reproduces the per-request AUD-17/AUD-38 semantics:
 //   - avg weighted by successful_requests (batched sum == sequential result),
 //   - a success anywhere in the window resets the consecutive-failure count,
-//   - only trailing failures accumulate, marking 'failed' at >= 3.
+//   - only trailing failures accumulate, flipping the proxy to $10 (the
+//     quarantine target status) at >= $11 trailing failures.
+//
+// The quarantine columns are touched only when $10 is 'quarantined', so a
+// disabled circuit breaker (target 'failed') leaves them alone.
 const updateStatsBatchSQL = `
 	UPDATE proxies SET
 		requests = requests + $2,
@@ -215,10 +250,28 @@ const updateStatsBatchSQL = `
 		END,
 		last_check = $9,
 		last_error = CASE WHEN $5 THEN NULL ELSE $8 END,
+		quarantine_successes = CASE
+			WHEN $10 <> 'quarantined' THEN quarantine_successes
+			WHEN $5 THEN 0
+			WHEN $6 THEN (CASE WHEN $7 >= $11 THEN 0 ELSE quarantine_successes END)
+			ELSE (CASE WHEN failed_requests + $7 >= $11 THEN 0 ELSE quarantine_successes END)
+		END,
+		quarantine_failures = CASE
+			WHEN $10 <> 'quarantined' THEN quarantine_failures
+			WHEN $5 THEN 0
+			WHEN $6 THEN (CASE WHEN $7 >= $11 THEN 0 ELSE quarantine_failures END)
+			ELSE (CASE WHEN failed_requests + $7 >= $11 THEN 0 ELSE quarantine_failures END)
+		END,
+		quarantined_at = CASE
+			WHEN $10 <> 'quarantined' THEN quarantined_at
+			WHEN $5 THEN NULL
+			WHEN $6 THEN (CASE WHEN $7 >= $11 THEN NOW() ELSE quarantined_at END)
+			ELSE (CASE WHEN failed_requests + $7 >= $11 THEN NOW() ELSE quarantined_at END)
+		END,
 		status = CASE
 			WHEN $5 THEN 'active'
-			WHEN $6 THEN (CASE WHEN $7 >= 3 THEN 'failed' ELSE status END)
-			ELSE (CASE WHEN failed_requests + $7 >= 3 THEN 'failed' ELSE status END)
+			WHEN $6 THEN (CASE WHEN $7 >= $11 THEN $10 ELSE status END)
+			ELSE (CASE WHEN failed_requests + $7 >= $11 THEN $10 ELSE status END)
 		END,
 		updated_at = NOW()
 	WHERE id = $1
@@ -256,6 +309,7 @@ func (t *UsageTracker) flush(ctx context.Context, batch []RequestRecord) {
 	order, aggs := aggregateRecords(batch)
 
 	// 3. One UPDATE per proxy, pipelined in a single batch (one round-trip).
+	policy := t.getFailPolicy()
 	b := &pgx.Batch{}
 	for _, id := range order {
 		a := aggs[id]
@@ -264,7 +318,8 @@ func (t *UsageTracker) flush(ctx context.Context, batch []RequestRecord) {
 			lastErr = &a.lastError
 		}
 		b.Queue(updateStatsBatchSQL, id, a.reqDelta, a.succDelta, a.sumRT,
-			a.lastWasSuccess, a.hadSuccess, a.trailingFails, lastErr, a.lastTS)
+			a.lastWasSuccess, a.hadSuccess, a.trailingFails, lastErr, a.lastTS,
+			policy.status, policy.threshold)
 	}
 	br := pool.SendBatch(ctx, b)
 	for range order {
@@ -283,24 +338,54 @@ func (t *UsageTracker) logErr(msg string, err error) {
 	}
 }
 
-// RecordHealthCheck records a health check result
-func (t *UsageTracker) RecordHealthCheck(ctx context.Context, proxyID int, success bool, responseTime int, errorMsg string) error {
+// RecordHealthCheck records a health check result.
+//
+// For non-quarantined proxies it keeps the AUD-17 semantics: a failure
+// increments failed_requests and flips the proxy to 'failed' at 3; a success
+// resets the counter and reactivates.
+//
+// For a proxy already in 'quarantined' (and qp.Enabled) the circuit-breaker
+// hysteresis applies instead: a success increments quarantine_successes and
+// only returns the proxy to 'active' after qp.RecoverSuccesses consecutive
+// successes; a failure increments failed_requests and escalates to 'failed'
+// after qp.EscalateFailures consecutive failures. This keeps pool crons from
+// reviving a half-dead proxy on a single lucky check.
+func (t *UsageTracker) RecordHealthCheck(ctx context.Context, proxyID int, success bool, responseTime int, errorMsg string, qp QuarantinePolicy) error {
 	now := time.Now()
 
-	// Give health checks self-consistent consecutive-failure accounting (AUD-17):
-	// a failure increments failed_requests and only flips the proxy to 'failed'
-	// once the threshold is reached; a success resets the counter and reactivates.
 	query := `
 		UPDATE proxies
 		SET
 			last_check = $1,
 			last_error = CASE WHEN $2 THEN NULL ELSE $3 END,
 			failed_requests = CASE WHEN $2 THEN 0 ELSE failed_requests + 1 END,
-			status = CASE
-				WHEN $2 THEN 'active'
-				WHEN (failed_requests + 1) >= 3 THEN 'failed'
-				ELSE status
-			END,
+		quarantine_successes = CASE
+			WHEN NOT $7 OR status <> 'quarantined' THEN quarantine_successes
+			WHEN $2 THEN (CASE WHEN (quarantine_successes + 1) >= $5 THEN 0 ELSE quarantine_successes + 1 END)
+			ELSE 0
+		END,
+		quarantine_failures = CASE
+			WHEN NOT $7 OR status <> 'quarantined' THEN quarantine_failures
+			WHEN $2 THEN 0
+			ELSE (CASE WHEN (quarantine_failures + 1) >= $6 THEN 0 ELSE quarantine_failures + 1 END)
+		END,
+		quarantined_at = CASE
+			WHEN $7 AND status = 'quarantined' AND (
+				($2 AND (quarantine_successes + 1) >= $5)
+				OR (NOT $2 AND (quarantine_failures + 1) >= $6)
+			) THEN NULL
+			ELSE quarantined_at
+		END,
+		status = CASE
+			WHEN $7 AND status = 'quarantined' THEN (CASE
+				WHEN $2 AND (quarantine_successes + 1) >= $5 THEN 'active'
+				WHEN NOT $2 AND (quarantine_failures + 1) >= $6 THEN 'failed'
+				ELSE 'quarantined'
+			END)
+			WHEN $2 THEN 'active'
+			WHEN (failed_requests + 1) >= 3 THEN 'failed'
+			ELSE status
+		END,
 			updated_at = NOW()
 		WHERE id = $4
 	`
@@ -310,7 +395,8 @@ func (t *UsageTracker) RecordHealthCheck(ctx context.Context, proxyID int, succe
 		lastError = &errorMsg
 	}
 
-	_, err := t.repo.GetDB().Pool.Exec(ctx, query, now, success, lastError, proxyID)
+	_, err := t.repo.GetDB().Pool.Exec(ctx, query, now, success, lastError, proxyID,
+		qp.RecoverSuccesses, qp.EscalateFailures, qp.Enabled)
 	return err
 }
 
@@ -331,13 +417,19 @@ func (t *UsageTracker) RecordManualTestResult(ctx context.Context, proxyID int, 
 		status = "active"
 	}
 
+	// A manual test always lands on 'active' or 'failed', so it resolves any
+	// quarantine immediately (the user's judgment wins over the automatic
+	// machine); the quarantine counters are reset with it.
 	query := `
 		UPDATE proxies
 		SET
 			last_check = $1,
 			last_error = $2,
-			status = $3,
-			failed_requests = CASE WHEN $4 THEN 0 ELSE failed_requests + 1 END,
+		status = $3,
+		failed_requests = CASE WHEN $4 THEN 0 ELSE failed_requests + 1 END,
+		quarantine_successes = 0,
+		quarantine_failures = 0,
+		quarantined_at = NULL,
 			updated_at = NOW()
 		WHERE id = $5
 	`

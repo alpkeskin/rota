@@ -239,6 +239,31 @@ definitions:
       username:
         type: string
     type: object
+  github_com_alpkeskin_rota_core_internal_models.QuarantineSettings:
+    properties:
+      enabled:
+        type: boolean
+      escalate_failures:
+        type: integer
+      failure_status_codes:
+        items:
+          type: integer
+        type: array
+      recover_successes:
+        type: integer
+      recheck_interval_seconds:
+        type: integer
+      server_signatures:
+        items:
+          type: string
+        type: array
+      signature_status_codes:
+        items:
+          type: integer
+        type: array
+      trigger_threshold:
+        type: integer
+    type: object
   github_com_alpkeskin_rota_core_internal_models.RateLimitSettings:
     properties:
       enabled:
@@ -295,6 +320,8 @@ definitions:
         $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.HealthCheckSettings'
       log_retention:
         $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.LogRetentionSettings'
+      quarantine:
+        $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.QuarantineSettings'
       rate_limit:
         $ref: '#/definitions/github_com_alpkeskin_rota_core_internal_models.RateLimitSettings'
       rotation:

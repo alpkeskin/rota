@@ -18,11 +18,12 @@ import (
 
 // UpstreamProxyHandler handles requests with upstream proxy rotation
 type UpstreamProxyHandler struct {
-	// mu guards selector and settings, which are hot-swapped by
+	// mu guards selector, settings and quarantine, which are hot-swapped by
 	// Server.ReloadSettings while request goroutines read them (AUD-9).
 	mu              sync.RWMutex
 	selector        ProxySelector
 	settings        *models.RotationSettings
+	quarantine      *models.QuarantineSettings
 	tracker         *UsageTracker
 	logger          *logger.Logger
 	removeUnhealthy bool
@@ -54,6 +55,24 @@ func (h *UpstreamProxyHandler) setSelector(selector ProxySelector) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.selector = selector
+}
+
+// getQuarantine returns the current quarantine settings under the read lock;
+// a nil cache yields a disabled (zero) policy, i.e. legacy classification.
+func (h *UpstreamProxyHandler) getQuarantine() models.QuarantineSettings {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.quarantine == nil {
+		return models.QuarantineSettings{}
+	}
+	return *h.quarantine
+}
+
+// setQuarantine atomically swaps the quarantine settings (AUD-9).
+func (h *UpstreamProxyHandler) setQuarantine(q *models.QuarantineSettings) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.quarantine = q
 }
 
 // NewUpstreamProxyHandler creates a new upstream proxy handler
@@ -532,13 +551,20 @@ func (h *UpstreamProxyHandler) removeHopByHopHeaders(req *http.Request) {
 
 // recordAsync queues a proxy request record; the tracker's batch writer makes
 // this a non-blocking channel send.
+//
+// Success is classified by the quarantine circuit breaker: a response that is
+// a proxy-side failure (transport error, 407/502/503/504, or a 403/500 with a
+// known proxy signature in Server) counts as a FAILED request, so a degraded
+// proxy accumulates consecutive failures and gets quarantined instead of
+// silently serving error pages.
 func (h *UpstreamProxyHandler) recordAsync(proxyID int, proxyAddr, url, method string, resp *http.Response, reqErr error, duration int, ts time.Time) {
+	proxyFail, failMsg := ClassifyProxyFailure(reqErr, resp, h.getQuarantine())
 	record := RequestRecord{
 		ProxyID:      proxyID,
 		ProxyAddress: proxyAddr,
 		RequestedURL: url,
 		Method:       method,
-		Success:      reqErr == nil && resp != nil,
+		Success:      !proxyFail,
 		Timestamp:    ts,
 	}
 	// Only record response time for successful requests so failures don't
@@ -551,6 +577,8 @@ func (h *UpstreamProxyHandler) recordAsync(proxyID int, proxyAddr, url, method s
 	}
 	if reqErr != nil {
 		record.ErrorMessage = reqErr.Error()
+	} else if !record.Success && failMsg != "" {
+		record.ErrorMessage = failMsg
 	}
 	h.tracker.RecordRequest(context.Background(), record) //nolint:errcheck
 }

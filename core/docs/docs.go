@@ -1329,6 +1329,44 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_alpkeskin_rota_core_internal_models.QuarantineSettings": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "escalate_failures": {
+                    "type": "integer"
+                },
+                "failure_status_codes": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "recover_successes": {
+                    "type": "integer"
+                },
+                "recheck_interval_seconds": {
+                    "type": "integer"
+                },
+                "server_signatures": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "signature_status_codes": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "trigger_threshold": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_alpkeskin_rota_core_internal_models.RateLimitSettings": {
             "type": "object",
             "properties": {
@@ -1410,6 +1448,9 @@ const docTemplate = `{
                 },
                 "log_retention": {
                     "$ref": "#/definitions/github_com_alpkeskin_rota_core_internal_models.LogRetentionSettings"
+                },
+                "quarantine": {
+                    "$ref": "#/definitions/github_com_alpkeskin_rota_core_internal_models.QuarantineSettings"
                 },
                 "rate_limit": {
                     "$ref": "#/definitions/github_com_alpkeskin_rota_core_internal_models.RateLimitSettings"

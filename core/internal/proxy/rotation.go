@@ -251,7 +251,9 @@ func (b *BaseSelector) loadActiveProxiesWithSettings(ctx context.Context, settin
 		SELECT
 			id, address, protocol, username, password, status,
 			requests, successful_requests, failed_requests,
-			avg_response_time, last_check, last_error, created_at, updated_at
+			avg_response_time, last_check, last_error,
+			quarantined_at, quarantine_successes, quarantine_failures,
+			created_at, updated_at
 		FROM proxies
 		WHERE status IN ('active', 'idle')
 		ORDER BY address
@@ -269,7 +271,9 @@ func (b *BaseSelector) loadActiveProxiesWithSettings(ctx context.Context, settin
 		err := rows.Scan(
 			&p.ID, &p.Address, &p.Protocol, &p.Username, &p.Password, &p.Status,
 			&p.Requests, &p.SuccessfulRequests, &p.FailedRequests,
-			&p.AvgResponseTime, &p.LastCheck, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
+			&p.AvgResponseTime, &p.LastCheck, &p.LastError,
+			&p.QuarantinedAt, &p.QuarantineSuccesses, &p.QuarantineFailures,
+			&p.CreatedAt, &p.UpdatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan proxy: %w", err)

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CircleDashed,
   Loader2,
+  ShieldAlert,
   XCircle,
   type LucideIcon,
 } from "lucide-react"
@@ -46,6 +47,8 @@ export function ProxyStatus({ status, className }: { status: string; className?:
       return <StatusLabel icon={CheckCircle2} tone="good" className={className}>Active</StatusLabel>
     case "failed":
       return <StatusLabel icon={XCircle} tone="critical" className={className}>Failed</StatusLabel>
+    case "quarantined":
+      return <StatusLabel icon={ShieldAlert} tone="warning" className={className}>Quarantined</StatusLabel>
     case "idle":
       return <StatusLabel icon={CircleDashed} tone="muted" className={className}>Idle</StatusLabel>
     default:

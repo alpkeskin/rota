@@ -23,11 +23,12 @@ type HealthChecker struct {
 	settingsRepo *repository.SettingsRepository
 	tracker      *UsageTracker
 	logger       *logger.Logger
-	// settingsMu guards settings, which CheckAllProxies rewrites while worker
-	// goroutines / CheckProxy read it — periodic and API-triggered checks can
-	// otherwise race (AUD-8).
+	// settingsMu guards settings and quarantine, which CheckAllProxies
+	// rewrites while worker goroutines / CheckProxy read them — periodic and
+	// API-triggered checks can otherwise race (AUD-8).
 	settingsMu sync.RWMutex
 	settings   *models.HealthCheckSettings
+	quarantine *models.QuarantineSettings
 }
 
 // getSettings returns the cached health-check settings under the read lock.
@@ -37,11 +38,24 @@ func (h *HealthChecker) getSettings() *models.HealthCheckSettings {
 	return h.settings
 }
 
-// setSettings atomically swaps the cached health-check settings (AUD-8).
-func (h *HealthChecker) setSettings(settings *models.HealthCheckSettings) {
+// setSettings atomically swaps the cached health-check and quarantine
+// settings (AUD-8).
+func (h *HealthChecker) setSettings(all *models.Settings) {
 	h.settingsMu.Lock()
 	defer h.settingsMu.Unlock()
-	h.settings = settings
+	h.settings = &all.HealthCheck
+	h.quarantine = &all.Quarantine
+}
+
+// getQuarantinePolicy returns the cached quarantine policy for health-check
+// accounting; an empty cache yields a disabled policy.
+func (h *HealthChecker) getQuarantinePolicy() QuarantinePolicy {
+	h.settingsMu.RLock()
+	defer h.settingsMu.RUnlock()
+	if h.quarantine == nil {
+		return QuarantinePolicy{}
+	}
+	return QuarantinePolicyOf(*h.quarantine)
 }
 
 // NewHealthChecker creates a new health checker
@@ -77,9 +91,11 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 		if err != nil {
 			return nil, fmt.Errorf("failed to load settings: %w", err)
 		}
+		h.setSettings(all)
 		settings = &all.HealthCheck
-		h.setSettings(settings)
 	}
+
+	qp := h.getQuarantinePolicy()
 
 	result := &models.ProxyTestResult{
 		ID:       proxy.ID,
@@ -93,7 +109,7 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 		result.Status = "failed"
 		errMsg := fmt.Sprintf("failed to create transport: %v", err)
 		result.Error = &errMsg
-		h.persistCheckResult(ctx, proxy.ID, false, errMsg, int(time.Since(startTime).Milliseconds()), immediate)
+		h.persistCheckResult(ctx, proxy.ID, false, errMsg, int(time.Since(startTime).Milliseconds()), immediate, qp)
 		return result, nil
 	}
 	// Per-check transports are single-use; close their idle connections when
@@ -138,7 +154,7 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 		result.Status = "failed"
 		errMsg := fmt.Sprintf("failed to create request: %v", err)
 		result.Error = &errMsg
-		h.persistCheckResult(ctx, proxy.ID, false, errMsg, int(time.Since(startTime).Milliseconds()), immediate)
+		h.persistCheckResult(ctx, proxy.ID, false, errMsg, int(time.Since(startTime).Milliseconds()), immediate, qp)
 		return result, nil
 	}
 
@@ -176,7 +192,7 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 		result.Error = &errMsg
 
 		// Record health check failure
-		h.persistCheckResult(ctx, proxy.ID, false, errMsg, duration, immediate)
+		h.persistCheckResult(ctx, proxy.ID, false, errMsg, duration, immediate, qp)
 
 		return result, nil
 	}
@@ -189,7 +205,7 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 		result.Error = &errMsg
 
 		// Record health check failure
-		h.persistCheckResult(ctx, proxy.ID, false, errMsg, duration, immediate)
+		h.persistCheckResult(ctx, proxy.ID, false, errMsg, duration, immediate, qp)
 
 		return result, nil
 	}
@@ -199,7 +215,7 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 	result.ResponseTime = &duration
 
 	// Record health check success
-	h.persistCheckResult(ctx, proxy.ID, true, "", duration, immediate)
+	h.persistCheckResult(ctx, proxy.ID, true, "", duration, immediate, qp)
 
 	return result, nil
 }
@@ -210,7 +226,7 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 // accounting of RecordHealthCheck. The write runs in its own goroutine with a
 // detached, bounded context so a slow or dead database never blocks the check
 // result; a failed write is logged only.
-func (h *HealthChecker) persistCheckResult(ctx context.Context, proxyID int, success bool, errMsg string, duration int, immediate bool) {
+func (h *HealthChecker) persistCheckResult(ctx context.Context, proxyID int, success bool, errMsg string, duration int, immediate bool, qp QuarantinePolicy) {
 	go func() {
 		recordCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -219,7 +235,7 @@ func (h *HealthChecker) persistCheckResult(ctx context.Context, proxyID int, suc
 		if immediate {
 			err = h.tracker.RecordManualTestResult(recordCtx, proxyID, success, errMsg)
 		} else {
-			err = h.tracker.RecordHealthCheck(recordCtx, proxyID, success, duration, errMsg)
+			err = h.tracker.RecordHealthCheck(recordCtx, proxyID, success, duration, errMsg, qp)
 		}
 		if err != nil {
 			h.logger.Error("failed to persist proxy check result",
@@ -252,15 +268,17 @@ func (h *HealthChecker) CheckAllProxiesWithProgress(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load settings: %w", err)
 	}
+	h.setSettings(all)
 	settings := &all.HealthCheck
-	h.setSettings(settings)
 
 	// Get all proxies (including failed ones for re-testing)
 	query := `
 		SELECT
 			id, address, protocol, username, password, status,
 			requests, successful_requests, failed_requests,
-			avg_response_time, last_check, last_error, created_at, updated_at
+			avg_response_time, last_check, last_error,
+			quarantined_at, quarantine_successes, quarantine_failures,
+			created_at, updated_at
 		FROM proxies
 		ORDER BY address
 	`
@@ -277,7 +295,9 @@ func (h *HealthChecker) CheckAllProxiesWithProgress(
 		err := rows.Scan(
 			&p.ID, &p.Address, &p.Protocol, &p.Username, &p.Password, &p.Status,
 			&p.Requests, &p.SuccessfulRequests, &p.FailedRequests,
-			&p.AvgResponseTime, &p.LastCheck, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
+			&p.AvgResponseTime, &p.LastCheck, &p.LastError,
+			&p.QuarantinedAt, &p.QuarantineSuccesses, &p.QuarantineFailures,
+			&p.CreatedAt, &p.UpdatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan proxy: %w", err)
@@ -312,7 +332,7 @@ func (h *HealthChecker) CheckProxies(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load settings: %w", err)
 	}
-	h.setSettings(&all.HealthCheck)
+	h.setSettings(all)
 	if workers < 1 || workers > 100 {
 		workers = all.HealthCheck.Workers
 	}

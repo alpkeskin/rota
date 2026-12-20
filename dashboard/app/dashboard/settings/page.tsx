@@ -381,6 +381,44 @@ export default function SettingsPage() {
         </div>
       </Section>
 
+      {/* Quarantine */}
+      <Section title="Quarantine" description="Circuit breaker for flaky proxies: consecutive proxy-side failures (timeouts, gateway errors, or blocked responses with a known proxy signature) take a proxy out of rotation, and a fast background re-check brings it back once it recovers.">
+        <div className="max-w-2xl">
+          <SwitchRow
+            id="quarantine-enabled"
+            label="Quarantine flaky proxies"
+            hint="Off keeps the legacy behavior: 3 consecutive failures mark a proxy failed."
+            checked={settings.quarantine?.enabled ?? false}
+            onChange={(v) => patch("quarantine", { enabled: v })}
+          />
+        </div>
+        {settings.quarantine?.enabled && (
+          <div className={cn(grid, "mt-4")}>
+            <Field id="quarantine-trigger" label="Trigger after (consecutive failures)" hint="Live-traffic failures that put a proxy in quarantine.">
+              <Input id="quarantine-trigger" type="number" min={1} max={10} value={settings.quarantine.trigger_threshold} onChange={(e) => patch("quarantine", { trigger_threshold: num(e.target.value, 3) })} />
+            </Field>
+            <Field id="quarantine-recheck" label="Re-check every (seconds)">
+              <Input id="quarantine-recheck" type="number" min={5} max={3600} value={settings.quarantine.recheck_interval_seconds} onChange={(e) => patch("quarantine", { recheck_interval_seconds: num(e.target.value, 60) })} />
+            </Field>
+            <Field id="quarantine-recover" label="Return after (consecutive successes)">
+              <Input id="quarantine-recover" type="number" min={1} max={10} value={settings.quarantine.recover_successes} onChange={(e) => patch("quarantine", { recover_successes: num(e.target.value, 2) })} />
+            </Field>
+            <Field id="quarantine-escalate" label="Escalate to failed after (consecutive failures)">
+              <Input id="quarantine-escalate" type="number" min={1} max={100} value={settings.quarantine.escalate_failures} onChange={(e) => patch("quarantine", { escalate_failures: num(e.target.value, 5) })} />
+            </Field>
+            <Field id="quarantine-codes" label="Always-failing status codes" hint="Comma-separated. Default: 407, 502, 503, 504." className="sm:col-span-2">
+              <Input id="quarantine-codes" className="font-mono" value={settings.quarantine.failure_status_codes.join(", ")} onChange={(e) => patch("quarantine", { failure_status_codes: e.target.value.split(",").map((c) => parseInt(c.trim(), 10)).filter((c) => !Number.isNaN(c)) })} />
+            </Field>
+            <Field id="quarantine-signature-codes" label="Signature-gated status codes" hint="Comma-separated. Count only with a matching Server signature. Default: 403, 500." className="sm:col-span-2">
+              <Input id="quarantine-signature-codes" className="font-mono" value={settings.quarantine.signature_status_codes.join(", ")} onChange={(e) => patch("quarantine", { signature_status_codes: e.target.value.split(",").map((c) => parseInt(c.trim(), 10)).filter((c) => !Number.isNaN(c)) })} />
+            </Field>
+            <Field id="quarantine-signatures" label="Proxy signatures (Server header)" hint="Comma-separated, case-insensitive. Default: mikrotik, squid." className="sm:col-span-2">
+              <Input id="quarantine-signatures" className="font-mono" value={settings.quarantine.server_signatures.join(", ")} onChange={(e) => patch("quarantine", { server_signatures: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} />
+            </Field>
+          </div>
+        )}
+      </Section>
+
       {/* Log retention */}
       <Section title="Log retention" description="Automatic cleanup of old request logs.">
         <div className="max-w-2xl">
