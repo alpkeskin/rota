@@ -106,3 +106,12 @@ func TestPoolChainRetriesOnlyUnreadBodies(t *testing.T) {
 		t.Fatalf("body-eating proxy: status=%d proxy2 failures=%d, want 502 and proxy 2 untouched", code, chain.failCounts[2])
 	}
 }
+
+// An empty pool must give a readable error, not "%!w(<nil>)".
+func TestPoolChainEmptyPoolError(t *testing.T) {
+	chain := newPoolChain([]*PoolSelector{{method: "roundrobin"}}, 1, 1, logger.New("error"))
+	_, _, err := chain.ConnectWithRetry("example.test:443", context.Background(), nil, nil, logger.New("error"))
+	if err == nil || err.Error() != "no proxy available: no untried proxies available across all pools" {
+		t.Fatalf("got %v", err)
+	}
+}
