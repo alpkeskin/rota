@@ -154,6 +154,9 @@ func noProxyError(pickErr, lastErr error) error {
 	if lastErr == nil && errors.As(pickErr, &te) {
 		return te
 	}
+	if lastErr == nil {
+		lastErr = pickErr
+	}
 	return fmt.Errorf("no proxy available: %w", lastErr)
 }
 
