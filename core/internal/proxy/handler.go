@@ -91,7 +91,7 @@ func (h *UpstreamProxyHandler) HandleHTTPRequest(w http.ResponseWriter, r *http.
 	// --- Pool-aware path: if a PoolChain was attached by UserAuthMiddleware, use it ---
 	reqCtx := r.Context()
 	if chain, ok := reqCtx.Value(UserChainContextKey).(*PoolChain); ok && chain != nil {
-		resp, proxyID, err := chain.SendWithRetry(r, reqCtx, h.getSettings(), h.logger)
+		resp, proxyID, err := chain.SendWithRetry(r, reqCtx, h.getSettings(), h.tracker, h.logger)
 		duration := int(time.Since(startTime).Milliseconds())
 		if proxyID > 0 {
 			h.recordAsync(proxyID, "", r.URL.String(), r.Method, resp, err, duration, startTime)
@@ -153,7 +153,7 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 
 	reqCtx := r.Context()
 	if chain, ok := reqCtx.Value(UserChainContextKey).(*PoolChain); ok && chain != nil {
-		upstreamConn, proxyID, err = chain.ConnectWithRetry(host, reqCtx, h.getSettings(), h.logger)
+		upstreamConn, proxyID, err = chain.ConnectWithRetry(host, reqCtx, h.getSettings(), h.tracker, h.logger)
 	} else {
 		upstreamConn, proxyID, err = h.connectThroughProxy(host, reqCtx)
 	}
@@ -327,6 +327,9 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 		resp, err := h.tryProxyWithRetries(req, ctx, selectedProxy, perProxyRetries, canRetry)
 		if err != nil {
 			lastErr = fmt.Errorf("proxy %s failed after %d retries: %w", selectedProxy.Address, perProxyRetries, err)
+			if ctx.Err() != nil {
+				return nil, 0, lastErr // the client went away; not the proxy's failure
+			}
 			h.logger.Warn("proxy failed after all retries",
 				"source", "proxy",
 				"proxy_id", selectedProxy.ID,

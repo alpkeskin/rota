@@ -38,7 +38,7 @@ func TestPoolChainReusesUpstreamConnections(t *testing.T) {
 	chain := newChainTo(strings.TrimPrefix(upstream.URL, "http://"), 1)
 	for range 3 {
 		req := httptest.NewRequest("GET", "http://example.test/", nil)
-		resp, _, err := chain.SendWithRetry(req, context.Background(), &models.RotationSettings{Timeout: 5}, logger.New("error"))
+		resp, _, err := chain.SendWithRetry(req, context.Background(), &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestPoolChainRetriesOnlyUnreadBodies(t *testing.T) {
 		chain = &PoolChain{selectors: []*PoolSelector{sel}, logger: logger.New("error"), maxRetry: 2, failCounts: map[int]int{}}
 		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.URL, _ = r.URL.Parse("http://example.test/")
-			resp, _, err := chain.SendWithRetry(r, r.Context(), &models.RotationSettings{Timeout: 5}, logger.New("error"))
+			resp, _, err := chain.SendWithRetry(r, r.Context(), &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
 			if err != nil {
 				w.WriteHeader(http.StatusBadGateway)
 				return

@@ -35,7 +35,7 @@ func (r *DashboardRepository) GetStats(ctx context.Context) (*models.DashboardSt
 			SELECT
 				COUNT(*) as requests_yesterday,
 				COALESCE(AVG(CASE WHEN success THEN 1.0 ELSE 0.0 END) * 100, 0) as success_rate_yesterday,
-				COALESCE(AVG(response_time), 0)::int as response_time_yesterday
+				COALESCE(AVG(response_time) FILTER (WHERE success), 0)::int as response_time_yesterday
 			FROM proxy_requests
 			WHERE timestamp >= NOW() - INTERVAL '2 days'
 			  AND timestamp < NOW() - INTERVAL '1 day'
@@ -44,7 +44,7 @@ func (r *DashboardRepository) GetStats(ctx context.Context) (*models.DashboardSt
 			SELECT
 				COUNT(*) as requests_today,
 				COALESCE(AVG(CASE WHEN success THEN 1.0 ELSE 0.0 END) * 100, 0) as success_rate_today,
-				COALESCE(AVG(response_time), 0)::int as response_time_today
+				COALESCE(AVG(response_time) FILTER (WHERE success), 0)::int as response_time_today
 			FROM proxy_requests
 			WHERE timestamp >= NOW() - INTERVAL '1 day'
 		)

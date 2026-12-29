@@ -177,6 +177,26 @@ func (c *PoolChain) markFailed(selIdx int, proxyID int) {
 	}
 }
 
+// recordFailure logs a failed attempt (tracker nil = don't record). Only the
+// pool's health check decides whether a proxy leaves the pool for longer than
+// a refresh: a dead target fails through every proxy and would empty the pool.
+// Targeted failures say nothing about the gateway, so they are only logged.
+func (pk pick) recordFailure(tracker *UsageTracker, method, url string, start time.Time, err error) {
+	if tracker == nil {
+		return
+	}
+	tracker.RecordRequest(context.Background(), RequestRecord{ //nolint:errcheck
+		ProxyID:      pk.proxy.ID,
+		ProxyAddress: pk.proxy.Address,
+		RequestedURL: url,
+		Method:       method,
+		ErrorMessage: err.Error(),
+		Timestamp:    start,
+		KeepStatus:   true,
+		LogOnly:      pk.targeted,
+	})
+}
+
 // markSucceeded resets the consecutive-failure counter for a proxy.
 func (c *PoolChain) markSucceeded(proxyID int) {
 	c.mu.Lock()
@@ -191,6 +211,7 @@ func (c *PoolChain) SendWithRetry(
 	req *http.Request,
 	ctx context.Context,
 	rotationSettings *models.RotationSettings,
+	tracker *UsageTracker,
 	log *logger.Logger,
 ) (*http.Response, int, error) {
 	tried := make(map[int]bool)
@@ -255,6 +276,7 @@ func (c *PoolChain) SendWithRetry(
 		cloned := req.Clone(ctx)
 		cloned.RequestURI = ""
 
+		start := time.Now()
 		resp, err := client.Do(cloned)
 		if err != nil {
 			// On a redirect-limit (or similar) error client.Do can return a non-nil
@@ -263,6 +285,10 @@ func (c *PoolChain) SendWithRetry(
 				resp.Body.Close()
 			}
 			lastErr = fmt.Errorf("proxy %s attempt %d: %w", selectedProxy.Address, attempt+1, err)
+			if ctx.Err() != nil {
+				return nil, 0, lastErr // the client went away; not the proxy's failure
+			}
+			pk.recordFailure(tracker, req.Method, req.URL.String(), start, err)
 			log.Warn("pool chain: proxy failed", "proxy", selectedProxy.Address, "err", err)
 			// A provider refusing one target (a city it can't serve) says
 			// nothing about the gateway, so only untargeted failures evict it.
@@ -288,6 +314,7 @@ func (c *PoolChain) ConnectWithRetry(
 	host string,
 	ctx context.Context,
 	rotationSettings *models.RotationSettings,
+	tracker *UsageTracker,
 	log *logger.Logger,
 ) (net.Conn, int, error) {
 	tried := make(map[int]bool)
@@ -312,9 +339,11 @@ func (c *PoolChain) ConnectWithRetry(
 			"targeted", pk.targeted,
 		)
 
+		start := time.Now()
 		conn, err := connectViaProxyStandalone(pk.dial, host, rotationSettings)
 		if err != nil {
 			lastErr = fmt.Errorf("CONNECT proxy %s attempt %d: %w", selectedProxy.Address, attempt+1, err)
+			pk.recordFailure(tracker, http.MethodConnect, "CONNECT://"+host, start, err)
 			log.Warn("pool chain CONNECT: failed", "proxy", selectedProxy.Address, "err", err)
 			// A provider refusing one target (a city it can't serve) says
 			// nothing about the gateway, so only untargeted failures evict it.
