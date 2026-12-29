@@ -164,7 +164,7 @@ func send(c *PoolChain, target providers.Target) (string, error) {
 	if !target.IsZero() {
 		ctx = context.WithValue(ctx, TargetContextKey, target)
 	}
-	resp, _, err := c.SendWithRetry(httptest.NewRequest("GET", "http://example.test/", nil), ctx, &models.RotationSettings{Timeout: 5}, logger.New("error"))
+	resp, _, err := c.SendWithRetry(httptest.NewRequest("GET", "http://example.test/", nil), ctx, &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
 	if err != nil {
 		return "", err
 	}
@@ -311,7 +311,7 @@ func TestTargetingConnect(t *testing.T) {
 	up := newFakeUpstream(t)
 	c := e.chain(e.pool(nil, e.proxy(up.addr(), e.source("zz-a", `{}`))))
 	ctx := context.WithValue(context.Background(), TargetContextKey, providers.Target{Country: "jp", Session: "k"})
-	conn, _, err := c.ConnectWithRetry("example.test:443", ctx, &models.RotationSettings{Timeout: 5}, logger.New("error"))
+	conn, _, err := c.ConnectWithRetry("example.test:443", ctx, &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,11 +328,11 @@ func TestRejectedTargetKeepsGatewayForOtherTraffic(t *testing.T) {
 	rs := &models.RotationSettings{Timeout: 5}
 	bad := context.WithValue(context.Background(), TargetContextKey, providers.Target{Country: "nowhere"})
 	for i := 0; i < chainFailureThreshold+1; i++ {
-		if _, _, err := c.ConnectWithRetry("example.test:443", bad, rs, logger.New("error")); err == nil {
+		if _, _, err := c.ConnectWithRetry("example.test:443", bad, rs, nil, logger.New("error")); err == nil {
 			t.Fatal("the upstream rejects this target")
 		}
 	}
-	conn, _, err := c.ConnectWithRetry("example.test:443", context.Background(), rs, logger.New("error"))
+	conn, _, err := c.ConnectWithRetry("example.test:443", context.Background(), rs, nil, logger.New("error"))
 	if err != nil {
 		t.Fatalf("untargeted CONNECT after rejected targets: %v", err)
 	}

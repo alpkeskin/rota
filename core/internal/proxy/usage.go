@@ -86,6 +86,11 @@ type RequestRecord struct {
 	StatusCode   int
 	ErrorMessage string
 	Timestamp    time.Time
+	// KeepStatus counts a failure in the proxy's success rate but not toward
+	// marking it failed.
+	KeepStatus bool
+	// LogOnly writes the request row and leaves the proxy's stats alone.
+	LogOnly bool
 }
 
 // RecordRequest records a proxy request. With the batch writer running it is a
@@ -171,6 +176,9 @@ func aggregateRecords(batch []RequestRecord) (order []int, aggs map[int]*proxyAg
 	order = make([]int, 0, len(batch))
 	for i := range batch {
 		r := &batch[i]
+		if r.LogOnly {
+			continue
+		}
 		a, ok := aggs[r.ProxyID]
 		if !ok {
 			a = &proxyAgg{}
@@ -186,8 +194,10 @@ func aggregateRecords(batch []RequestRecord) (order []int, aggs map[int]*proxyAg
 			a.lastWasSuccess = true
 			a.lastError = ""
 		} else {
-			a.trailingFails++
-			a.lastWasSuccess = false
+			if !r.KeepStatus {
+				a.trailingFails++
+				a.lastWasSuccess = false
+			}
 			a.lastError = r.ErrorMessage
 		}
 		a.lastTS = r.Timestamp
@@ -199,7 +209,8 @@ func aggregateRecords(batch []RequestRecord) (order []int, aggs map[int]*proxyAg
 // update. It reproduces the per-request AUD-17/AUD-38 semantics:
 //   - avg weighted by successful_requests (batched sum == sequential result),
 //   - a success anywhere in the window resets the consecutive-failure count,
-//   - only trailing failures accumulate, marking 'failed' at >= 3.
+//   - only trailing failures accumulate, marking 'failed' at >= 3; a window
+//     with none of them (KeepStatus failures) never changes the status.
 const updateStatsBatchSQL = `
 	UPDATE proxies SET
 		requests = requests + $2,
@@ -218,7 +229,7 @@ const updateStatsBatchSQL = `
 		status = CASE
 			WHEN $5 THEN 'active'
 			WHEN $6 THEN (CASE WHEN $7 >= 3 THEN 'failed' ELSE status END)
-			ELSE (CASE WHEN failed_requests + $7 >= 3 THEN 'failed' ELSE status END)
+			ELSE (CASE WHEN $7 > 0 AND failed_requests + $7 >= 3 THEN 'failed' ELSE status END)
 		END,
 		updated_at = NOW()
 	WHERE id = $1
