@@ -257,6 +257,17 @@ func (m *UserAuthMiddleware) buildChain(ctx context.Context, user *models.ProxyU
 		pools = append(pools, *p)
 	}
 
+	// GetByID does not load filters; without this a protocol filter set on a
+	// manual-membership pool would never reach the selector at request time
+	// (manual pools are not rebuilt by sync).
+	refs := make([]*models.ProxyPool, len(pools))
+	for i := range pools {
+		refs[i] = &pools[i]
+	}
+	if err := m.poolRepo.LoadFilters(ctx, refs); err != nil {
+		return nil, err
+	}
+
 	maxRetry := user.MaxRetries
 	if maxRetry <= 0 {
 		maxRetry = 5

@@ -94,6 +94,10 @@ func (h *PoolHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if msg := invalidProtocolFilters(req.ProtocolFilters); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		return
+	}
 	if req.RotationMethod == "" {
 		req.RotationMethod = "roundrobin"
 	}
@@ -140,6 +144,14 @@ func (h *PoolHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Protocol filters
+	if len(req.ProtocolFilters) > 0 {
+		if err := h.poolRepo.SetProtocolFilters(r.Context(), pool.ID, req.ProtocolFilters); err != nil {
+			h.logger.Error("failed to set protocol filters", "pool_id", pool.ID, "error", err)
+			http.Error(w, `{"error":"failed to persist protocol filters"}`, http.StatusInternalServerError)
+			return
+		}
+	}
 
 	// Always sync immediately after creation so pool is populated right away
 	syncCount, syncErr := h.poolSvc.SyncPool(r.Context(), pool.ID)
@@ -156,6 +168,7 @@ func (h *PoolHandler) Create(w http.ResponseWriter, r *http.Request) {
 	pool.GeoFilters = filters
 	pool.ISPFilters = req.ISPFilters
 	pool.TagFilters = req.TagFilters
+	pool.ProtocolFilters = req.ProtocolFilters
 	writeJSON(w, http.StatusCreated, pool)
 }
 
@@ -173,6 +186,10 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DefaultTarget, err = normalizePoolTarget(req.DefaultTarget); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if msg := invalidProtocolFilters(req.ProtocolFilters); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 		return
 	}
 	pool, err := h.poolRepo.Update(r.Context(), id, req)
@@ -213,6 +230,16 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 		pool.TagFilters = req.TagFilters
 		filtersUpdated = true
 	}
+	// Update protocol filters if provided
+	if req.ProtocolFilters != nil {
+		if err := h.poolRepo.SetProtocolFilters(r.Context(), id, req.ProtocolFilters); err != nil {
+			h.logger.Error("failed to update protocol filters", "pool_id", id, "error", err)
+			http.Error(w, `{"error":"failed to persist protocol filters"}`, http.StatusInternalServerError)
+			return
+		}
+		pool.ProtocolFilters = req.ProtocolFilters
+		filtersUpdated = true
+	}
 
 	if filtersUpdated {
 		// Re-sync immediately
@@ -224,6 +251,7 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 			pool.GeoFilters = req.GeoFilters
 			pool.ISPFilters = req.ISPFilters
 			pool.TagFilters = req.TagFilters
+			pool.ProtocolFilters = req.ProtocolFilters
 		}
 	}
 
@@ -622,6 +650,24 @@ func (h *PoolHandler) GetTagList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"tags": tags})
+}
+
+// validPoolProtocols is the set of protocols a pool filter may restrict to,
+// mirroring the proxy.protocol values sync matches against. The struct tags
+// advertise the same list, but nothing runs them, so the handlers check it.
+var validPoolProtocols = map[string]bool{
+	"http": true, "https": true, "socks4": true, "socks4a": true, "socks5": true,
+}
+
+// invalidProtocolFilters returns an error message for the first value that is
+// not a known protocol, or "" when all values are valid.
+func invalidProtocolFilters(filters []string) string {
+	for _, f := range filters {
+		if !validPoolProtocols[f] {
+			return fmt.Sprintf("protocol_filters: %q is not a valid protocol (allowed: http, https, socks4, socks4a, socks5)", f)
+		}
+	}
+	return ""
 }
 
 // normalizePoolTarget lower-cases and checks a pool's default target; an
