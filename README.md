@@ -726,7 +726,7 @@ Clients that take a URL and headers (Cursor and others) use [`examples/mcp/curso
 - Both tools go through the proxy port as the signed-in user, so the user's pools, targeting, `requests_per_minute` and the per-IP rate limit apply. A refusal comes back as a tool error with Rota's own message, e.g. `no proxy in your pools supports: city`. A site's own `404` or `500` is a normal result.
 - `get_proxy` answers with the host the agent reached `/mcp` on and `PROXY_PORT`. When agents reach the proxy port at another address, set `ROTA_PUBLIC_PROXY_ADDR=host:port`.
 - Wrong credentials get `401`. Failed sign-ins count per IP like dashboard logins (`AUTH_IP_*`), but separately, so they never lock the admin login.
-- Rota never connects to the target itself; every fetch leaves through an upstream proxy. A proxy that points at a host inside your network (a list entry or a Custom gateway) can still reach it, as it can from the proxy port.
+- Rota never connects to the target itself; every fetch leaves through an upstream proxy. A proxy that points at a host inside your network (a list entry or a Custom gateway) can still reach it, as it can from the proxy port. `fetch_url` refuses `localhost` and private, link-local and other non-public IPs, also after a redirect, but the upstream proxy resolves names, so a name that points at a private address is not caught.
 
 ---
 
