@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -25,6 +26,38 @@ const (
 
 // fetchTLS lets tests trust their own TLS sites; nil uses the system roots.
 var fetchTLS *tls.Config
+
+// checkHost lets tests fetch from their own loopback sites.
+var checkHost = publicHost
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// publicHost refuses loopback, private, link-local (cloud metadata) and other
+// non-public addresses: a page can talk an agent into fetching them, and an
+// upstream proxy inside the operator's network would answer. Names are resolved
+// by the upstream proxy, so one that points at a private address gets through.
+func publicHost(host string) error {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	refused := fmt.Errorf("fetch_url does not open private or local addresses: %s", host)
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return refused
+	}
+	ip, err := netip.ParseAddr(h)
+	if err != nil {
+		// Resolvers also read 127.1, 2130706433 and 0x7f.1 as IPv4. No real
+		// name ends in a numeric label.
+		last := h[strings.LastIndex(h, ".")+1:]
+		if _, err := strconv.ParseUint(last, 0, 64); err == nil || strings.Trim(last, "0123456789") == "" {
+			return refused
+		}
+		return nil
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || cgnat.Contains(ip) {
+		return refused
+	}
+	return nil
+}
 
 type fetchArgs struct {
 	URL     string            `json:"url" jsonschema:"http or https URL to fetch"`
@@ -60,6 +93,9 @@ func fetch(ctx context.Context, proxyURL *url.URL, a fetchArgs) (string, error) 
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", errors.New("url must be an absolute http or https URL")
 	}
+	if err := checkHost(u.Hostname()); err != nil {
+		return "", err
+	}
 	method := strings.ToUpper(a.Method)
 	if method == "" {
 		method = http.MethodGet
@@ -83,11 +119,11 @@ func fetch(ctx context.Context, proxyURL *url.URL, a fetchArgs) (string, error) 
 				return nil
 			},
 		},
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) > fetchRedirects {
 				return fmt.Errorf("stopped after %d redirects", fetchRedirects)
 			}
-			return nil
+			return checkHost(r.URL.Hostname())
 		},
 	}
 	defer client.CloseIdleConnections()
@@ -159,7 +195,7 @@ func addFetchURL(s *sdk.Server, d Deps) {
 		Description: "Fetches a web page through Rota's rotating proxies and returns it as text: HTML becomes Markdown " +
 			"(format raw keeps it as is), JSON and text come back unchanged. The first line gives the final URL, status and content type. " +
 			"Optional targeting: country, city (needs country), session (sticky exit IP) and ttl (needs session). " +
-			"GET or HEAD only; at most 30 seconds, 5 MiB and 5 redirects. Does not run JavaScript: use get_proxy with a browser for such pages.",
+			"GET or HEAD only; at most 30 seconds, 5 MiB and 5 redirects; private and local addresses are refused. Does not run JavaScript: use get_proxy with a browser for such pages.",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, a fetchArgs) (*sdk.CallToolResult, any, error) {
 		c, ok := CallerFrom(ctx)
 		if !ok {

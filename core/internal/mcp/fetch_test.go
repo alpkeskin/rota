@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,6 +89,12 @@ func (p *fakeProxy) seen() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.auths...)
+}
+
+// The test sites run on loopback, which fetch refuses.
+func TestMain(m *testing.M) {
+	checkHost = func(string) error { return nil }
+	os.Exit(m.Run())
 }
 
 // tlsSite serves h over TLS and makes fetch trust it for the test.
@@ -247,6 +254,63 @@ func TestFetchRejects(t *testing.T) {
 	if h.Get("X-Test") != "yes" || strings.Contains(h.Get("Proxy-Authorization"), "evil") || h.Get("Connection") == "close" {
 		t.Errorf("forwarded headers %v", h)
 	}
+}
+
+func TestPublicHost(t *testing.T) {
+	for _, h := range []string{
+		"localhost", "LOCALHOST.", "app.localhost", "127.0.0.1", "127.8.8.8", "::1", "::ffff:127.0.0.1",
+		"10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "fe80::1", "fe80::1%eth0", "fd00:ec2::254",
+		"100.64.0.1", "0.0.0.0", "::", "224.0.0.1", "ff02::1",
+		// other spellings of 127.0.0.1 that resolvers accept
+		"127.1", "2130706433", "0x7f000001", "0177.0.0.1", "0x7f.1", "127.0.0.1.",
+	} {
+		if publicHost(h) == nil {
+			t.Errorf("%q allowed", h)
+		}
+	}
+	for _, h := range []string{"example.com", "example.com.", "8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "1.example.com", "localhost.example.com", "xn--bcher-kva.example"} {
+		if err := publicHost(h); err != nil {
+			t.Errorf("%q refused: %v", h, err)
+		}
+	}
+}
+
+// A private address must be refused before anything reaches the proxy, both as
+// the URL and as the target of a redirect.
+func TestFetchRefusesPrivateHosts(t *testing.T) {
+	p := newFakeProxy(t)
+	if err := fetchWith(t, publicHost, p, "http://169.254.169.254/latest/meta-data/"); err == nil || !strings.Contains(err.Error(), "169.254.169.254") {
+		t.Errorf("direct: %v", err)
+	}
+	if n := len(p.seen()); n != 0 {
+		t.Errorf("direct: %d requests reached the proxy", n)
+	}
+
+	site := plainSite(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	})
+	siteHost := site.Listener.Addr().(*net.TCPAddr).IP.String()
+	allowSite := func(h string) error {
+		if h == siteHost {
+			return nil
+		}
+		return publicHost(h)
+	}
+	if err := fetchWith(t, allowSite, p, site.URL); err == nil || !strings.Contains(err.Error(), "169.254.169.254") {
+		t.Errorf("redirect: %v", err)
+	}
+	if n := len(p.seen()); n != 1 {
+		t.Errorf("redirect: %d requests reached the proxy, want only the first", n)
+	}
+}
+
+func fetchWith(t *testing.T, check func(string) error, p *fakeProxy, target string) error {
+	t.Helper()
+	old := checkHost
+	checkHost = check
+	defer func() { checkHost = old }()
+	_, err := fetch(context.Background(), p.url("u", "p"), fetchArgs{URL: target})
+	return err
 }
 
 func TestFetchToolLogs(t *testing.T) {
