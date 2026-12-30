@@ -2,6 +2,9 @@ package proxy
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,5 +164,97 @@ func TestFailuresDoNotLowerAverageResponseTime(t *testing.T) {
 	// Yesterday has no requests, so the delta is today's average.
 	if stats.ResponseTimeDelta != 100 {
 		t.Errorf("average response time %d ms, want 100", stats.ResponseTimeDelta)
+	}
+}
+
+type sequenceSelector struct {
+	proxies []*models.Proxy
+	next    int
+}
+
+func (s *sequenceSelector) Select(context.Context) (*models.Proxy, error) {
+	p := s.proxies[s.next%len(s.proxies)]
+	s.next++
+	return p, nil
+}
+func (s *sequenceSelector) Refresh(context.Context) error { return nil }
+
+// The proxy that answers is not charged for the time an earlier one wasted.
+func TestResponseTimeExcludesFailedAttempts(t *testing.T) {
+	const wasted = 600 * time.Millisecond
+	slowDead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		time.Sleep(wasted)
+		panic(http.ErrAbortHandler) // closes the connection without an answer
+	}))
+	defer slowDead.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\nhello")) //nolint:errcheck
+		conn.Close()
+	}))
+	defer good.Close()
+
+	for _, method := range []string{http.MethodGet, http.MethodConnect} {
+		for name, pooled := range map[string]bool{"pool": true, "global": false} {
+			t.Run(method+" "+name, func(t *testing.T) {
+				e := newFailureEnv(t, strings.TrimPrefix(slowDead.URL, "http://"))
+				goodAddr := strings.TrimPrefix(good.URL, "http://")
+				goodID := insertTestProxy(t, e.db.Pool, goodAddr, "active")
+				proxies := []*models.Proxy{e.p, {ID: goodID, Address: goodAddr, Protocol: "http"}}
+				rs := &models.RotationSettings{Timeout: 5, Retries: 1, Fallback: true, FallbackMaxRetries: 2}
+				h := NewUpstreamProxyHandler(&sequenceSelector{proxies: proxies}, e.h.tracker, rs, logger.New("error"))
+				chain := newPoolChain([]*PoolSelector{{method: "roundrobin", proxies: proxies}}, 2, 1, logger.New("error"))
+
+				front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if pooled {
+						r = r.WithContext(context.WithValue(r.Context(), UserChainContextKey, chain))
+					}
+					if r.Method == http.MethodConnect {
+						h.HandleConnectRequest(w, r)
+					} else {
+						h.HandleHTTPRequest(w, r)
+					}
+				}))
+				defer front.Close()
+				conn, err := net.Dial("tcp", strings.TrimPrefix(front.URL, "http://"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				target := "http://example.invalid/"
+				if method == http.MethodConnect {
+					target = "example.invalid:443"
+				}
+				fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: example.invalid\r\nConnection: close\r\n\r\n", method, target)
+				conn.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
+				io.ReadAll(conn)                                       //nolint:errcheck
+				conn.Close()                                           // ends the tunnel, which writes the row
+
+				// The row is written after the tunnel ends, so wait for it.
+				var ms, failed int
+				for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+					err = e.db.Pool.QueryRow(context.Background(),
+						`SELECT response_time, (SELECT count(*) FROM proxy_requests WHERE proxy_id = $2 AND NOT success)
+						 FROM proxy_requests WHERE proxy_id = $1 AND success`, goodID, e.p.ID).Scan(&ms, &failed)
+					if err == nil || time.Now().After(deadline) {
+						break
+					}
+				}
+				if err != nil {
+					t.Fatalf("no successful request recorded for the good proxy: %v", err)
+				}
+				if failed != 1 {
+					t.Errorf("failed attempts recorded = %d, want 1", failed)
+				}
+				if time.Duration(ms)*time.Millisecond >= wasted {
+					t.Errorf("response time %dms includes the %v the dead proxy wasted", ms, wasted)
+				}
+			})
+		}
 	}
 }
