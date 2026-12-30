@@ -91,10 +91,9 @@ func (h *UpstreamProxyHandler) HandleHTTPRequest(w http.ResponseWriter, r *http.
 	// --- Pool-aware path: if a PoolChain was attached by UserAuthMiddleware, use it ---
 	reqCtx := r.Context()
 	if chain, ok := reqCtx.Value(UserChainContextKey).(*PoolChain); ok && chain != nil {
-		resp, proxyID, err := chain.SendWithRetry(r, reqCtx, h.getSettings(), h.tracker, h.logger)
-		duration := int(time.Since(startTime).Milliseconds())
+		resp, proxyID, took, err := chain.SendWithRetry(r, reqCtx, h.getSettings(), h.tracker, h.logger)
 		if proxyID > 0 {
-			h.recordAsync(proxyID, "", r.URL.String(), r.Method, resp, err, duration, startTime)
+			h.recordAsync(proxyID, "", r.URL.String(), r.Method, resp, err, int(took.Milliseconds()), startTime)
 		}
 		if err != nil {
 			h.logger.Error("pool-chain request failed", "request_id", requestID, "error", err)
@@ -106,11 +105,11 @@ func (h *UpstreamProxyHandler) HandleHTTPRequest(w http.ResponseWriter, r *http.
 	}
 
 	// --- Legacy path: global proxy pool ---
-	resp, proxyID, err := h.sendWithRetry(r, r.Context())
+	resp, proxyID, took, err := h.sendWithRetry(r, r.Context())
 	duration := int(time.Since(startTime).Milliseconds())
 
 	if proxyID > 0 {
-		h.recordAsync(proxyID, "", r.URL.String(), r.Method, resp, err, duration, startTime)
+		h.recordAsync(proxyID, "", r.URL.String(), r.Method, resp, err, int(took.Milliseconds()), startTime)
 	}
 
 	if err != nil {
@@ -149,13 +148,14 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 	// Establish upstream connection (pool-chain or global)
 	var upstreamConn net.Conn
 	var proxyID int
+	var took time.Duration
 	var err error
 
 	reqCtx := r.Context()
 	if chain, ok := reqCtx.Value(UserChainContextKey).(*PoolChain); ok && chain != nil {
-		upstreamConn, proxyID, err = chain.ConnectWithRetry(host, reqCtx, h.getSettings(), h.tracker, h.logger)
+		upstreamConn, proxyID, took, err = chain.ConnectWithRetry(host, reqCtx, h.getSettings(), h.tracker, h.logger)
 	} else {
-		upstreamConn, proxyID, err = h.connectThroughProxy(host, reqCtx)
+		upstreamConn, proxyID, took, err = h.connectThroughProxy(host, reqCtx)
 	}
 
 	if err != nil {
@@ -198,9 +198,6 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 		}
 	}
 
-	// Measure time-to-establish before the (long-lived) tunnel copy.
-	duration := int(time.Since(startTime).Milliseconds())
-
 	// Bidirectional copy — uses splice(2) on Linux for zero-copy. This blocks
 	// until either direction closes or errors.
 	fromUpstream, copyErr := BidirectionalCopyCount(clientConn, upstreamConn)
@@ -218,7 +215,7 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 			RequestedURL: "CONNECT://" + host,
 			Method:       "CONNECT",
 			Success:      tunnelOK,
-			ResponseTime: duration,
+			ResponseTime: int(took.Milliseconds()), // time to establish, not the tunnel's life
 			StatusCode:   200,
 			Timestamp:    startTime,
 		}
@@ -279,7 +276,7 @@ func copyResponse(w http.ResponseWriter, resp *http.Response) {
 }
 
 // sendWithRetry attempts to send the request with retry and fallback logic
-func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Context) (*http.Response, int, error) {
+func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Context) (*http.Response, int, time.Duration, error) {
 	settings := h.getSettings()
 	selector := h.getSelector()
 
@@ -309,7 +306,7 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 		}
 		selectedProxy, err := selector.Select(ctx)
 		if err != nil {
-			return nil, 0, fmt.Errorf("no proxy available: %w", err)
+			return nil, 0, 0, fmt.Errorf("no proxy available: %w", err)
 		}
 
 		if triedProxies[selectedProxy.ID] {
@@ -324,11 +321,13 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 			"fallback_attempt", fallbackAttempt+1,
 		)
 
+		start := time.Now()
 		resp, err := h.tryProxyWithRetries(req, ctx, selectedProxy, perProxyRetries, canRetry)
+		took := time.Since(start)
 		if err != nil {
 			lastErr = fmt.Errorf("proxy %s failed after %d retries: %w", selectedProxy.Address, perProxyRetries, err)
 			if ctx.Err() != nil {
-				return nil, 0, lastErr // the client went away; not the proxy's failure
+				return nil, 0, 0, lastErr // the client went away; not the proxy's failure
 			}
 			h.logger.Warn("proxy failed after all retries",
 				"source", "proxy",
@@ -350,10 +349,10 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 			continue
 		}
 
-		return resp, selectedProxy.ID, nil
+		return resp, selectedProxy.ID, took, nil
 	}
 
-	return nil, 0, fmt.Errorf("all proxies failed, last error: %w", lastErr)
+	return nil, 0, 0, fmt.Errorf("all proxies failed, last error: %w", lastErr)
 }
 
 // tryProxyWithRetries attempts to send request through a specific proxy with retries
@@ -433,9 +432,7 @@ func guardBody(req *http.Request) func() bool {
 }
 
 // connectThroughProxy establishes a connection through upstream proxy with retry logic
-func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Context) (net.Conn, int, error) {
-	startTime := time.Now()
-
+func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Context) (net.Conn, int, time.Duration, error) {
 	settings := h.getSettings()
 	selector := h.getSelector()
 
@@ -455,7 +452,7 @@ func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Cont
 	for fallbackAttempt := 0; fallbackAttempt < maxFallbackRetries; fallbackAttempt++ {
 		selectedProxy, err := selector.Select(ctx)
 		if err != nil {
-			return nil, 0, fmt.Errorf("no proxy available: %w", err)
+			return nil, 0, 0, fmt.Errorf("no proxy available: %w", err)
 		}
 
 		if triedProxies[selectedProxy.ID] {
@@ -463,8 +460,9 @@ func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Cont
 		}
 		triedProxies[selectedProxy.ID] = true
 
+		start := time.Now()
 		conn, err := h.tryConnectWithRetries(selectedProxy, host, perProxyRetries)
-		duration := int(time.Since(startTime).Milliseconds())
+		took := time.Since(start)
 
 		if err != nil {
 			lastErr = fmt.Errorf("proxy %s failed after %d retries: %w", selectedProxy.Address, perProxyRetries, err)
@@ -474,18 +472,18 @@ func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Cont
 				ProxyAddress: selectedProxy.Address,
 				RequestedURL: "CONNECT://" + host,
 				Method:       "CONNECT",
-				ResponseTime: duration,
+				ResponseTime: int(took.Milliseconds()),
 				ErrorMessage: err.Error(),
-				Timestamp:    startTime,
+				Timestamp:    start,
 			})
 
 			continue
 		}
 
-		return conn, selectedProxy.ID, nil
+		return conn, selectedProxy.ID, took, nil
 	}
 
-	return nil, 0, fmt.Errorf("all proxies failed for CONNECT, last error: %w", lastErr)
+	return nil, 0, 0, fmt.Errorf("all proxies failed for CONNECT, last error: %w", lastErr)
 }
 
 // tryConnectWithRetries attempts to connect through a specific proxy with retries
