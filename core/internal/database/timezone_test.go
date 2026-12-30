@@ -24,9 +24,6 @@ func TestNewPinsSessionToUTC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pc.Password == "" {
-		pc.Password = "unused" // DSN() cannot express an empty password; trust auth ignores it
-	}
 	ctx := context.Background()
 	db, err := database.New(ctx, &config.DatabaseConfig{
 		Host: pc.Host, Port: int(pc.Port), User: pc.User, Password: pc.Password, Name: pc.Database, SSLMode: "disable",

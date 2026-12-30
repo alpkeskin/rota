@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://golang.org"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/Go-1.26-00ADD8.svg?logo=go&variant=branded&size=sm&mode=dark"><img alt="Go 1.26" src="https://www.shieldcn.dev/badge/Go-1.26-00ADD8.svg?logo=go&variant=branded&size=sm&mode=light"></picture></a>
   <a href="https://nextjs.org"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/Next.js-16-000000.svg?logo=nextdotjs&variant=branded&size=sm&mode=dark"><img alt="Next.js 16" src="https://www.shieldcn.dev/badge/Next.js-16-000000.svg?logo=nextdotjs&variant=branded&size=sm&mode=light"></picture></a>
-  <a href="https://www.timescale.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/PostgreSQL-14%2B%20%7C%20TimescaleDB-336791.svg?logo=postgresql&variant=branded&size=sm&mode=dark"><img alt="PostgreSQL 14+ or TimescaleDB" src="https://www.shieldcn.dev/badge/PostgreSQL-14%2B%20%7C%20TimescaleDB-336791.svg?logo=postgresql&variant=branded&size=sm&mode=light"></picture></a>
+  <a href="https://www.timescale.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/PostgreSQL-15%2B%20%7C%20TimescaleDB-336791.svg?logo=postgresql&variant=branded&size=sm&mode=dark"><img alt="PostgreSQL 15+ or TimescaleDB" src="https://www.shieldcn.dev/badge/PostgreSQL-15%2B%20%7C%20TimescaleDB-336791.svg?logo=postgresql&variant=branded&size=sm&mode=light"></picture></a>
   <a href="https://ghcr.io/alpkeskin/rota"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/badge/Container-Docker-2496ED.svg?logo=docker&variant=branded&size=sm&mode=dark"><img alt="Docker" src="https://www.shieldcn.dev/badge/Container-Docker-2496ED.svg?logo=docker&variant=branded&size=sm&mode=light"></picture></a>
 </p>
 
@@ -287,7 +287,7 @@ macOS (arm64, amd64) and Windows (amd64) — see the
 (`:8000`) and the REST API (`:8001`, Swagger UI at `/docs`); the web dashboard
 is not included, so you manage proxies, pools and users through the API.
 
-It still needs a database: **PostgreSQL 14+** works as is, and
+It still needs a database: **PostgreSQL 15+** works as is, and
 **TimescaleDB** is used automatically when the extension is available
 (hypertables, compression, retention policies). Install either natively or point
 it at any existing instance. On plain PostgreSQL old request logs are deleted
@@ -310,7 +310,7 @@ open http://localhost:8001/docs
 ### From Source
 
 ```bash
-# Prerequisites: Go 1.26.12+, Node.js 20+, pnpm, and PostgreSQL 14+ (or TimescaleDB) reachable
+# Prerequisites: Go 1.26.12+, Node.js 20+, pnpm, and PostgreSQL 15+ (or TimescaleDB) reachable
 
 # Clone the repository
 git clone https://github.com/alpkeskin/rota.git
