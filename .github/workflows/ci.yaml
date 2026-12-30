@@ -101,3 +101,13 @@ jobs:
       - run: python -m py_compile examples/*.py
       - run: for f in examples/*.mjs; do node --check "$f"; done
       - run: for f in examples/mcp/*.json; do python -m json.tool "$f" > /dev/null; done
+
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t rota-demo-core core
+      - run: make demo
+        env:
+          ROTA_IMAGE: rota-demo-core

@@ -38,7 +38,7 @@ func TestPoolChainReusesUpstreamConnections(t *testing.T) {
 	chain := newChainTo(strings.TrimPrefix(upstream.URL, "http://"), 1)
 	for range 3 {
 		req := httptest.NewRequest("GET", "http://example.test/", nil)
-		resp, _, err := chain.SendWithRetry(req, context.Background(), &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
+		resp, _, _, err := chain.SendWithRetry(req, context.Background(), &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestPoolChainRetriesOnlyUnreadBodies(t *testing.T) {
 		chain = &PoolChain{selectors: []*PoolSelector{sel}, logger: logger.New("error"), maxRetry: 2, failCounts: map[int]int{}}
 		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.URL, _ = r.URL.Parse("http://example.test/")
-			resp, _, err := chain.SendWithRetry(r, r.Context(), &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
+			resp, _, _, err := chain.SendWithRetry(r, r.Context(), &models.RotationSettings{Timeout: 5}, nil, logger.New("error"))
 			if err != nil {
 				w.WriteHeader(http.StatusBadGateway)
 				return
@@ -110,7 +110,7 @@ func TestPoolChainRetriesOnlyUnreadBodies(t *testing.T) {
 // An empty pool must give a readable error, not "%!w(<nil>)".
 func TestPoolChainEmptyPoolError(t *testing.T) {
 	chain := newPoolChain([]*PoolSelector{{method: "roundrobin"}}, 1, 1, logger.New("error"))
-	_, _, err := chain.ConnectWithRetry("example.test:443", context.Background(), nil, nil, logger.New("error"))
+	_, _, _, err := chain.ConnectWithRetry("example.test:443", context.Background(), nil, nil, logger.New("error"))
 	if err == nil || err.Error() != "no proxy available: no untried proxies available across all pools" {
 		t.Fatalf("got %v", err)
 	}

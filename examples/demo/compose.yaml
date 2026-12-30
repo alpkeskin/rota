@@ -1,0 +1,49 @@
+# `make demo`. Its own project and network: no host ports, no volumes, no way out to the internet.
+name: rota-demo
+
+services:
+  demo:
+    image: python:3-alpine
+    command: ["python", "-u", "/demo.py"]
+    volumes:
+      - ./demo.py:/demo.py:ro
+    networks: [demo]
+    depends_on:
+      rota:
+        condition: service_healthy
+
+  rota:
+    image: ${ROTA_IMAGE:-ghcr.io/alpkeskin/rota:latest}
+    environment:
+      DB_HOST: db
+      DB_PASSWORD: demo
+      ROTA_ADMIN_PASSWORD: demo-password
+      LOG_LEVEL: error
+    networks: [demo]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8001/health"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: rota
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: rota
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [demo]
+    healthcheck:
+      # -h: the image's first-run setup listens on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rota"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+networks:
+  demo:
+    internal: true

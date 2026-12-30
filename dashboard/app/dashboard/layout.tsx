@@ -3,12 +3,15 @@
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import { AppNav } from "@/components/shell/app-nav"
+import { Button } from "@/components/ui/button"
 import { api } from "@/lib/api"
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter()
   const [username, setUsername] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
+  const [error, setError] = React.useState<string | null>(null)
+  const [attempt, setAttempt] = React.useState(0) // bumped by "Try again"
 
   // Validate the stored token against the backend on mount so a stale/expired
   // token can't flash protected content before a later 401 bounce.
@@ -28,10 +31,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         if (cancelled) return
         setUsername(info.username)
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return
-        api.clearToken()
-        router.push("/login")
+        // On a 401 the client has dropped the token and is already leaving for
+        // the login page. Any other failure says nothing about the session.
+        if (localStorage.getItem("auth_token")) {
+          setError(err instanceof Error ? err.message : "Couldn’t check your session.")
+        }
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false)
@@ -40,10 +46,31 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     return () => {
       cancelled = true
     }
-  }, [router])
+  }, [router, attempt])
 
   if (isLoading) {
     return <p className="text-muted-foreground grid min-h-svh place-items-center">Checking session…</p>
+  }
+
+  if (error) {
+    return (
+      <div className="grid min-h-svh place-items-center px-6 py-16">
+        <div className="max-w-md">
+          <p role="alert">{error}</p>
+          <Button
+            variant="outline"
+            className="mt-4"
+            onClick={() => {
+              setError(null)
+              setIsLoading(true)
+              setAttempt((n) => n + 1)
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      </div>
+    )
   }
 
   if (username === null) return null
