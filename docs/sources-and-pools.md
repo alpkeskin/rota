@@ -89,7 +89,7 @@ holds it.
 
 **Low-balance alerts.** For providers that report a balance, **⌄ → Balance
 alerts…** sets a threshold per figure (credit, GB left, days to plan expiry)
-and a webhook, the same as pool alerts: Slack-style JSON, or Telegram's
+and a webhook, the same as pool alerts: generic JSON, or Telegram's
 `sendMessage` URL for a generated text. A failed balance check never fires an
 alert.
 
@@ -152,7 +152,7 @@ http://username:password@your-proxy-host:8000
   <img src="../static/routing.png" alt="Flowchart: request on :8000 → with credentials use the user's main pool, fall back to the next pool when none is alive, forward via a proxy, retry with a fresh proxy until it answers; without credentials use global rotation" width="640">
 </picture>
 
-If the main pool has no live IPs the request automatically cascades to the next fallback pool; each retry picks a fresh proxy and skips the ones that already failed.
+If the main pool has no live IPs the request automatically cascades to the next fallback pool; each retry skips the proxies that already failed. Sticky pools with a high count are an [exception](#rotation-strategies).
 
 ### Exporting a user's working proxies
 
@@ -170,7 +170,15 @@ Asking for a pool that is not assigned to the user returns `403`. The dashboard 
 
 ## Rotation Strategies
 
+For requests without a proxy user, chosen under **Settings**:
+
 - **Random**: Select a random proxy for each request
 - **Round Robin**: Distribute requests evenly across all proxies
 - **Least Connections**: Route to the proxy that has been used least so far
-- **Time-Based**: Rotate proxies at fixed intervals
+- **Time-Based**: Rotate proxies at fixed intervals. Every request in an interval gets the same proxy, so when that proxy fails, no other one is tried until the interval ends
+
+For requests that go through a pool, chosen per pool:
+
+- **Round robin**: Each request takes the next proxy
+- **Random**: Select a random proxy for each request
+- **Sticky**: Stay on one proxy for N requests, then move to the next. After a failure Rota looks at the next 10 picks for another proxy. With N well above 10 those can all be the failed one, and the request then moves on to the fallback pool or fails

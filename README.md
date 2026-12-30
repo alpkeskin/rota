@@ -90,7 +90,7 @@ make demo
 
 - **One address for every proxy.** HTTP, HTTPS, SOCKS4, SOCKS4A and SOCKS5 proxies behind `:8000`, with [random, round robin, least used or time-based](docs/sources-and-pools.md#rotation-strategies) rotation.
 - **Provider accounts and lists.** Connect Byteful, Evomi or RapidProxy, any other rotating gateway, or a list that is fetched on a schedule.
-- **[Pools](docs/sources-and-pools.md#geo-distribution--pools)** by country, city, ISP, protocol or tag, with health checks on a schedule and [alerts](docs/alerts.md) to Slack, Telegram or a webhook.
+- **[Pools](docs/sources-and-pools.md#geo-distribution--pools)** by country, city, ISP, protocol or tag, with health checks on a schedule and [alerts](docs/alerts.md) to Telegram or a webhook.
 - **[Users](docs/sources-and-pools.md#per-user-routing)** with their own main pool, fallback pools and request limit.
 - **[A country, a city or a sticky IP](docs/targeting.md)** per request, written into the username.
 - **[An MCP server](docs/mcp.md)** for AI agents.
@@ -104,6 +104,7 @@ make demo
 ## Quick start
 
 ```bash
+git clone https://github.com/alpkeskin/rota.git && cd rota
 docker compose up -d
 make password        # prints the generated admin password
 ```
@@ -171,6 +172,7 @@ Tools, limits and other clients are under [AI agents](docs/mcp.md).
 
 - **Sell proxies.** You bring your own.
 - **Get around blocks.** It tries another proxy when a connection fails, not when a site answers `403`. Over HTTPS it cannot even see that answer.
+- **Switch proxies in every mode.** Time-based rotation and sticky pools with a high count can stay on a proxy that just failed ([details](docs/sources-and-pools.md#rotation-strategies)).
 - **Check every proxy by itself.** Health checks on a schedule run for pools that have them turned on.
 - **Repeat a request whose body was already sent**, because the site may have acted on it.
 
@@ -181,7 +183,7 @@ Tools, limits and other clients are under [AI agents](docs/mcp.md).
 | [Sources, pools and users](docs/sources-and-pools.md) | Providers, lists, pools, routing per user, rotation |
 | [Residential targeting](docs/targeting.md) | Country, city and sticky sessions |
 | [AI agents (MCP)](docs/mcp.md) | Tools, limits, client setup |
-| [Alerts](docs/alerts.md) | Webhooks, Slack, Telegram |
+| [Alerts](docs/alerts.md) | Webhooks, Telegram |
 | [Configuration](docs/configuration.md) | Environment variables, lost admin password |
 | [Deployment](docs/deployment.md) | HTTPS, images, binary, from source, architecture |
 | [REST API](docs/api.md) | Authentication, reference, sign-in limits |

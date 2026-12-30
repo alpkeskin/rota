@@ -1,8 +1,8 @@
 # Moving from Scrapoxy
 
-Scrapoxy [was discontinued on February 6, 2026](https://scrapoxy.io). Its images are gone from the public registries, and its author advises everyone without a support contract to migrate. Rota covers part of what it did. This page says which part, so you can decide before you install anything.
+Scrapoxy [was discontinued on February 6, 2026](https://scrapoxy.io). Its author says that the images were removed from the public registries, and advises everyone without a support contract to migrate. Rota covers part of what it did. This page says which part, so you can decide before you install anything.
 
-Statements about Scrapoxy come from its [last README](https://github.com/scrapoxy/scrapoxy/blob/4d530c7905f09a9dcf9408f9c802e6de3555907e/README.md), read on 2026-12-30.
+Statements about Scrapoxy come from its [last README before the shutdown](https://github.com/scrapoxy/scrapoxy/blob/4d530c7905f09a9dcf9408f9c802e6de3555907e/README.md), read on 2026-12-30.
 
 ## What carries over
 
@@ -22,7 +22,7 @@ Statements about Scrapoxy come from its [last README](https://github.com/scrapox
 - **Auto-scaling.** The number of proxies does not follow your traffic.
 - **4G hardware.** There is no integration for proxy farms such as Proxidize. If the device offers an ordinary proxy address, you can add that.
 - **Traffic interception.** Rota does not open HTTPS, so it cannot change headers or inject a session cookie for browsers.
-- **Ban reports.** A scraper cannot tell Rota that a proxy was banned. It can delete the proxy through the [API](api.md) instead.
+- **Ban reports.** A scraper cannot tell Rota that a proxy was banned. It can delete the proxy through the [API](api.md), but a proxy that came from a source returns with the next fetch if it is still on the list.
 - **Traffic volume.** Rota counts requests, success and response times, not bytes.
 
 If you depend on one of these, Rota is not a full replacement.

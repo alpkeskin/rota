@@ -1,6 +1,6 @@
 # Alerts
 
-A webhook, Slack or Telegram message when a pool runs low on live proxies. Alerts for a low provider balance are described under [integrations](sources-and-pools.md#integrations).
+A webhook call or Telegram message when a pool runs low on live proxies. Alerts for a low provider balance are described under [integrations](sources-and-pools.md#integrations).
 
 ## Pool alerts
 
@@ -13,12 +13,12 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   -d '{
     "enabled": true,
     "min_active_proxies": 10,
-    "webhook_url": "https://hooks.slack.com/...",
+    "webhook_url": "https://example.com/rota-alerts",
     "cooldown_minutes": 30
   }'
 ```
 
-Payload sent to the webhook:
+Payload sent to the webhook. It is Rota's own format, so a chat service that expects its own fields, such as a Slack incoming webhook, needs something in between that translates it:
 ```json
 {
   "event": "pool.degraded",
