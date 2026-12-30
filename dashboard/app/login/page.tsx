@@ -46,8 +46,8 @@ function LoginForm() {
   };
 
   return (
-    <div className="grid min-h-svh place-items-center px-6 py-16">
-      <div className="flex w-full max-w-[19rem] flex-col items-center text-center">
+    <div className="grid min-h-svh lg:grid-cols-[minmax(26rem,2fr)_3fr]">
+      <div className="mx-auto flex w-full max-w-[19rem] flex-col items-center justify-center py-16 text-center">
         <Image src="/logo.png" alt="" width={44} height={44} className="size-11 object-contain" priority />
         <h1 className="mt-5 text-[1.0625rem] leading-tight font-semibold tracking-tight">Sign in to Rota</h1>
         <p className="text-muted-foreground mt-1">Admin credentials for this instance.</p>
@@ -98,6 +98,15 @@ function LoginForm() {
             {isLoading ? "Signing in…" : "Sign in"}
           </Button>
         </form>
+      </div>
+
+      <div className="relative hidden overflow-hidden border-l border-white/10 bg-black lg:block">
+        {/* Decoration: a dead proxy and the way around it. Drawn by static/brand/build.py. */}
+        <Image src="/route.svg" alt="" fill unoptimized className="object-cover" />
+        <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black via-black/70 to-transparent px-12 pt-40 pb-12">
+          <p className="text-[2.25rem] leading-tight font-semibold tracking-tight">Keep your scrapers running</p>
+          <p className="text-muted-foreground mt-2 text-[0.9375rem]">Self-hosted proxy rotator</p>
+        </div>
       </div>
     </div>
   );
