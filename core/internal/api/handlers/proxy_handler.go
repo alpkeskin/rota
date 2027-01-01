@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -142,6 +143,10 @@ func (h *ProxyHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proxy, err := h.proxyRepo.Create(r.Context(), req)
+	if errors.Is(err, repository.ErrProxyExists) {
+		h.errorResponse(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		h.logger.Error("failed to create proxy", "error", err)
 		h.errorResponse(w, http.StatusInternalServerError, "Failed to create proxy")
@@ -179,6 +184,9 @@ func (h *ProxyHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 	results := []map[string]interface{}{}
 
 	for _, proxyReq := range req.Proxies {
+		if proxyReq.Protocol == "" {
+			proxyReq.Protocol = "http"
+		}
 		proxy, err := h.proxyRepo.Create(r.Context(), proxyReq)
 		if err != nil {
 			failed++

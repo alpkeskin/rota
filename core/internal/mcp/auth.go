@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/repository"
 )
 
 // Authenticator checks a proxy user's credentials (UserRepository satisfies it).
@@ -42,18 +44,21 @@ type signIn struct {
 	until  time.Time
 }
 
-func (a *authCache) allowed(ctx context.Context, username, password string) bool {
+func (a *authCache) allowed(ctx context.Context, username, password string) (bool, error) {
 	digest := sha256.Sum256([]byte(password))
 	now := time.Now()
 	a.mu.Lock()
 	e, hit := a.ok[username]
 	a.mu.Unlock()
 	if hit && now.Before(e.until) && subtle.ConstantTimeCompare(digest[:], e.digest[:]) == 1 {
-		return true
+		return true, nil
 	}
 	u, err := a.users.Authenticate(ctx, username, password)
+	if err != nil && !errors.Is(err, repository.ErrBadCredentials) {
+		return false, err
+	}
 	if err != nil || u == nil || !u.Enabled || !u.AllowMCP {
-		return false
+		return false, nil
 	}
 	a.mu.Lock()
 	for k, v := range a.ok { // drop expired entries; the map stays as small as active users
@@ -63,7 +68,7 @@ func (a *authCache) allowed(ctx context.Context, username, password string) bool
 	}
 	a.ok[username] = signIn{digest: digest, until: now.Add(time.Minute)}
 	a.mu.Unlock()
-	return true
+	return true, nil
 }
 
 func (a *authCache) forget(username string) {

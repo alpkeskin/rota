@@ -2,20 +2,38 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/models"
 	"github.com/alpkeskin/rota/core/internal/repository"
+	"github.com/jackc/pgx/v5"
 )
 
 // ProxySelector defines the interface for proxy selection strategies
 type ProxySelector interface {
-	Select(ctx context.Context) (*models.Proxy, error)
+	// Select returns the next proxy whose id is not in tried.
+	Select(ctx context.Context, tried map[int]bool) (*models.Proxy, error)
 	Refresh(ctx context.Context) error
 }
+
+// nextUntried returns the index of the first proxy at or after start, wrapping
+// around, that is not in tried; -1 when there is none.
+func nextUntried(proxies []*models.Proxy, start int, tried map[int]bool) int {
+	for i := range proxies {
+		j := (start + i) % len(proxies)
+		if !tried[proxies[j].ID] {
+			return j
+		}
+	}
+	return -1
+}
+
+var errNoUntried = errors.New("no untried proxies left")
 
 // BaseSelector contains common fields for all selectors
 type BaseSelector struct {
@@ -42,7 +60,7 @@ func NewRandomSelector(repo *repository.ProxyRepository, settings *models.Rotati
 }
 
 // Select returns a random proxy from the available pool
-func (s *RandomSelector) Select(ctx context.Context) (*models.Proxy, error) {
+func (s *RandomSelector) Select(_ context.Context, tried map[int]bool) (*models.Proxy, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -53,7 +71,11 @@ func (s *RandomSelector) Select(ctx context.Context) (*models.Proxy, error) {
 	// math/rand/v2 is per-goroutine and lock-free — far cheaper than crypto/rand
 	// in the selection hot path, and cryptographic randomness isn't needed for
 	// load balancing.
-	return s.proxies[rand.IntN(len(s.proxies))], nil
+	i := nextUntried(s.proxies, rand.IntN(len(s.proxies)), tried)
+	if i < 0 {
+		return nil, errNoUntried
+	}
+	return s.proxies[i], nil
 }
 
 // Refresh reloads the proxy list from database
@@ -89,7 +111,7 @@ func NewRoundRobinSelector(repo *repository.ProxyRepository, settings *models.Ro
 }
 
 // Select returns the next proxy in round-robin fashion
-func (s *RoundRobinSelector) Select(ctx context.Context) (*models.Proxy, error) {
+func (s *RoundRobinSelector) Select(_ context.Context, tried map[int]bool) (*models.Proxy, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -97,10 +119,13 @@ func (s *RoundRobinSelector) Select(ctx context.Context) (*models.Proxy, error) 
 		return nil, fmt.Errorf("no proxies available")
 	}
 
-	proxy := s.proxies[s.index]
-	s.index = (s.index + 1) % len(s.proxies)
+	i := nextUntried(s.proxies, s.index, tried)
+	if i < 0 {
+		return nil, errNoUntried
+	}
+	s.index = (i + 1) % len(s.proxies)
 
-	return proxy, nil
+	return s.proxies[i], nil
 }
 
 // Refresh reloads the proxy list from database
@@ -144,7 +169,7 @@ func NewLeastConnectionsSelector(repo *repository.ProxyRepository, settings *mod
 }
 
 // Select returns the proxy with the lowest live in-memory usage count
-func (s *LeastConnectionsSelector) Select(ctx context.Context) (*models.Proxy, error) {
+func (s *LeastConnectionsSelector) Select(_ context.Context, tried map[int]bool) (*models.Proxy, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -156,13 +181,14 @@ func (s *LeastConnectionsSelector) Select(ctx context.Context) (*models.Proxy, e
 	defer s.countsMu.Unlock()
 
 	// Pick the proxy with the lowest live count so load actually rotates.
-	minProxy := s.proxies[0]
-	minCount := s.counts[minProxy.ID]
-	for _, proxy := range s.proxies[1:] {
-		if c := s.counts[proxy.ID]; c < minCount {
+	var minProxy *models.Proxy
+	for _, proxy := range s.proxies {
+		if !tried[proxy.ID] && (minProxy == nil || s.counts[proxy.ID] < s.counts[minProxy.ID]) {
 			minProxy = proxy
-			minCount = c
 		}
+	}
+	if minProxy == nil {
+		return nil, errNoUntried
 	}
 
 	s.counts[minProxy.ID]++
@@ -214,7 +240,7 @@ func NewTimeBasedSelector(repo *repository.ProxyRepository, settings *models.Rot
 }
 
 // Select returns a proxy based on current time interval
-func (s *TimeBasedSelector) Select(ctx context.Context) (*models.Proxy, error) {
+func (s *TimeBasedSelector) Select(_ context.Context, tried map[int]bool) (*models.Proxy, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -225,9 +251,12 @@ func (s *TimeBasedSelector) Select(ctx context.Context) (*models.Proxy, error) {
 	// Calculate index based on time intervals
 	now := time.Now().Unix()
 	intervalCount := now / int64(s.interval.Seconds())
-	index := int(intervalCount) % len(s.proxies)
-
-	return s.proxies[index], nil
+	// A retry moves past the interval's proxy; the next request starts with it again.
+	i := nextUntried(s.proxies, int(intervalCount%int64(len(s.proxies))), tried)
+	if i < 0 {
+		return nil, errNoUntried
+	}
+	return s.proxies[i], nil
 }
 
 // Refresh reloads the proxy list from database
@@ -308,11 +337,41 @@ func (b *BaseSelector) loadActiveProxiesWithSettings(ctx context.Context, settin
 		proxies = append(proxies, &p)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to load proxies: %w", err)
+	}
+
 	if len(proxies) == 0 {
-		return nil, fmt.Errorf("no active or idle proxies found matching filters")
+		return b.withoutDeleted(ctx)
 	}
 
 	return proxies, nil
+}
+
+// withoutDeleted is the list to go on with when no proxy is live: the current
+// one, because a success is what brings a failed proxy back, but never a proxy
+// that was deleted since.
+func (b *BaseSelector) withoutDeleted(ctx context.Context) ([]*models.Proxy, error) {
+	b.mu.RLock()
+	current := b.proxies
+	b.mu.RUnlock()
+	if len(current) == 0 {
+		return nil, errors.New("no active or idle proxies found matching filters")
+	}
+	ids := make([]int, len(current))
+	for i, p := range current {
+		ids[i] = p.ID
+	}
+	rows, err := b.repo.GetDB().Pool.Query(ctx, `SELECT id FROM proxies WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load proxies: %w", err)
+	}
+	stored := make(map[int]bool, len(current))
+	var id int
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error { stored[id] = true; return nil }); err != nil {
+		return nil, fmt.Errorf("failed to load proxies: %w", err)
+	}
+	return slices.DeleteFunc(slices.Clone(current), func(p *models.Proxy) bool { return !stored[p.ID] }), nil
 }
 
 // NewProxySelector creates a proxy selector based on settings

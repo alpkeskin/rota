@@ -53,7 +53,14 @@ func NewHandler(d Deps) *Handler {
 			return
 		}
 		user, pass, ok := r.BasicAuth()
-		if !ok || !h.auth.allowed(r.Context(), user, pass) {
+		if ok {
+			var err error
+			if ok, err = h.auth.allowed(r.Context(), user, pass); err != nil {
+				http.Error(w, "could not check credentials, try again", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if !ok {
 			unauthorized(w)
 			return
 		}

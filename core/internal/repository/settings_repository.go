@@ -130,7 +130,7 @@ func (r *SettingsRepository) Reset(ctx context.Context) error {
 			"follow_redirect":      false,
 			"timeout":              90,
 			"retries":              3,
-			"allowed_protocols":    []string{"http", "https", "socks5"}, // All protocols allowed by default
+			"allowed_protocols":    []string{}, // empty: every protocol
 			"max_response_time":    0,          // 0 means no limit
 			"min_success_rate":     0.0,        // 0 means no minimum
 		},

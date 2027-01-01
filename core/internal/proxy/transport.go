@@ -102,7 +102,9 @@ func CreateProxyTransport(p *models.Proxy) (*http.Transport, error) {
 	case "socks4", "socks4a":
 		// Create SOCKS4/SOCKS4A dialer using h12.io/socks
 		// The Dial function accepts URI format: socks4://[user@]host:port
-		transport.Dial = socks.Dial(proxyURL)
+		// The timeout ends a handshake the proxy never answers; transport.Dial
+		// has no context, so the connection would stay open forever.
+		transport.Dial = socks.Dial(proxyURL + "?timeout=" + connectMinTimeout.String())
 	case "socks5":
 		// Create SOCKS5 dialer
 		var auth *proxyDialer.Auth

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -23,13 +24,15 @@ func BidirectionalCopyCount(client, upstream net.Conn) (int64, error) {
 	var wg sync.WaitGroup
 	var clientErr, upstreamErr error
 	var fromUpstream int64
+	var trace tunnelTrace
 
 	wg.Add(2)
 
 	// upstream → client
 	go func() {
 		defer wg.Done()
-		fromUpstream, clientErr = copyOneDirection(client, upstream, SideClient, SideUpstream)
+		fromUpstream, clientErr = copyOneDirection(client, upstream, SideClient, SideUpstream, trace.upstreamSent)
+		clientErr = trace.mark(clientErr)
 		// When upstream closes or errors, half-close the client write side
 		// so the client knows there's no more data coming.
 		if tc, ok := client.(interface{ CloseWrite() error }); ok {
@@ -40,7 +43,7 @@ func BidirectionalCopyCount(client, upstream net.Conn) (int64, error) {
 	// client → upstream
 	go func() {
 		defer wg.Done()
-		_, upstreamErr = copyOneDirection(upstream, client, SideUpstream, SideClient)
+		upstreamErr = trace.copyFromClient(upstream, client)
 		// When client closes or errors, half-close the upstream write side.
 		if tc, ok := upstream.(interface{ CloseWrite() error }); ok {
 			tc.CloseWrite() //nolint:errcheck
@@ -52,6 +55,70 @@ func BidirectionalCopyCount(client, upstream net.Conn) (int64, error) {
 	// Prefer an error from the upstream side: that is the one that says
 	// something about the proxy. Otherwise keep the old order.
 	return fromUpstream, pickTunnelError(clientErr, upstreamErr)
+}
+
+// tunnelTrace follows who spoke when in a tunnel. It exists for one case: a
+// reset after the TLS handshake. The handshake alone brings a few kilobytes
+// from upstream, so a byte count can't tell it from an answered request.
+type tunnelTrace struct {
+	tls        atomic.Bool  // the client opened with a TLS handshake record
+	clientDone atomic.Bool  // the client stopped sending
+	received   atomic.Int64 // bytes read from upstream
+	// replied is what had come from upstream when the client first spoke after
+	// hearing from it: in TLS 1.3, its handshake finish and first request.
+	replied atomic.Int64
+}
+
+func (t *tunnelTrace) upstreamSent(n int64) { t.received.Add(n) }
+
+func (t *tunnelTrace) clientSent(int64) {
+	if got := t.received.Load(); got > 0 {
+		t.replied.CompareAndSwap(0, got)
+	}
+}
+
+// copyFromClient copies client → upstream. The first chunk goes through user
+// space to see whether the client speaks TLS.
+func (t *tunnelTrace) copyFromClient(upstream, client net.Conn) error {
+	defer t.clientDone.Store(true)
+	buf := bufPool.Get().([]byte)
+	n, err := client.Read(buf)
+	var writeErr error
+	if n > 0 {
+		t.tls.Store(buf[0] == 0x16) // TLS record type: handshake
+		t.clientSent(int64(n))
+		_, writeErr = upstream.Write(buf[:n])
+	}
+	bufPool.Put(buf)
+	switch {
+	case writeErr != nil:
+		return t.mark(&TunnelError{Side: SideUpstream, Err: writeErr})
+	case err == io.EOF:
+		return nil
+	case err != nil:
+		return &TunnelError{Side: SideClient, Err: err}
+	}
+	_, err = copyOneDirection(upstream, client, SideUpstream, SideClient, t.clientSent)
+	return t.mark(err) // before clientDone is set
+}
+
+// mark flags an upstream reset that left a TLS client without an answer: the
+// client replied to the handshake, is still there, and nothing came back.
+//
+// It misses a reset behind a TLS 1.2 handshake, which has one more round trip,
+// or behind a TLS 1.3 session ticket: what came back then is encrypted and
+// can't be told from a short answer. A missed failure only flatters a proxy; a
+// wrong one would blame a proxy that works.
+func (t *tunnelTrace) mark(err error) error {
+	var te *TunnelError
+	if !errors.As(err, &te) || te.Side != SideUpstream || !IsCloseReset(te.Err) {
+		return err
+	}
+	replied := t.replied.Load()
+	if t.tls.Load() && !t.clientDone.Load() && replied > 0 && t.received.Load() == replied {
+		te.Unanswered = true
+	}
+	return err
 }
 
 // TunnelSide says which connection of a tunnel an error happened on.
@@ -81,9 +148,18 @@ func (s TunnelSide) String() string {
 type TunnelError struct {
 	Side TunnelSide
 	Err  error
+	// Unanswered marks a reset right after the TLS handshake (see tunnelTrace).
+	// The site can cause one too, so it fails the request, not the proxy.
+	Unanswered bool
 }
 
-func (e *TunnelError) Error() string { return e.Side.String() + ": " + e.Err.Error() }
+func (e *TunnelError) Error() string {
+	msg := e.Side.String() + ": " + e.Err.Error()
+	if e.Unanswered {
+		msg += " (after the TLS handshake, before any answer)"
+	}
+	return msg
+}
 
 func (e *TunnelError) Unwrap() error { return e.Err }
 
@@ -96,7 +172,18 @@ func TunnelErrorSide(err error) TunnelSide {
 	return SideUnknown
 }
 
+// tunnelUnanswered reports whether err is a reset right after the handshake.
+func tunnelUnanswered(err error) bool {
+	var te *TunnelError
+	return errors.As(err, &te) && te.Unanswered
+}
+
 func pickTunnelError(errs ...error) error {
+	for _, err := range errs {
+		if tunnelUnanswered(err) {
+			return err
+		}
+	}
 	for _, err := range errs {
 		if TunnelErrorSide(err) == SideUpstream {
 			return err
@@ -126,10 +213,14 @@ func IsCloseReset(err error) bool {
 //     away), so it never fails the proxy.
 //   - A reset or broken pipe on the upstream side after the upstream has sent
 //     data is how some gateways close a tunnel, so it is a success.
-//   - Any other upstream error, or a reset before any data, is a failure.
+//   - Any other upstream error, or a reset before any data or right after the
+//     TLS handshake, is a failure.
 func TunnelSucceeded(fromUpstream int64, err error) bool {
 	if err == nil || TunnelErrorSide(err) == SideClient {
 		return true
+	}
+	if tunnelUnanswered(err) {
+		return false
 	}
 	return fromUpstream > 0 && IsCloseReset(err)
 }
@@ -138,10 +229,11 @@ func TunnelSucceeded(fromUpstream int64, err error) bool {
 // available on the current platform. On Linux with raw TCP sockets it tries
 // splice(2) first; otherwise it falls back to a buffered copy. It returns the
 // number of bytes written to dst, and tags an error with the side whose read
-// (src) or write (dst) failed.
-func copyOneDirection(dst, src net.Conn, dstSide, srcSide TunnelSide) (int64, error) {
+// (src) or write (dst) failed. onRead is called with the size of every chunk
+// before it is written to dst.
+func copyOneDirection(dst, src net.Conn, dstSide, srcSide TunnelSide, onRead func(int64)) (int64, error) {
 	// Try platform-specific zero-copy (splice on Linux)
-	ok, n, err := trySplice(dst, src)
+	ok, n, err := trySplice(dst, src, onRead)
 	if ok {
 		if err == nil {
 			return n, nil
@@ -164,7 +256,7 @@ func copyOneDirection(dst, src net.Conn, dstSide, srcSide TunnelSide) (int64, er
 	// runtime has no zero-copy path to lose.
 	buf := bufPool.Get().([]byte)
 	defer bufPool.Put(buf)
-	r := &sideReader{r: src}
+	r := &sideReader{r: src, onRead: onRead}
 	w := &sideWriter{w: dst}
 	n, err = io.CopyBuffer(w, r, buf)
 	if err == nil {
@@ -191,12 +283,16 @@ func (e *copyError) Error() string { return e.err.Error() }
 func (e *copyError) Unwrap() error { return e.err }
 
 type sideReader struct {
-	r   io.Reader
-	err error
+	r      io.Reader
+	onRead func(int64)
+	err    error
 }
 
 func (s *sideReader) Read(p []byte) (int, error) {
 	n, err := s.r.Read(p)
+	if n > 0 {
+		s.onRead(int64(n))
+	}
 	if err != nil && err != io.EOF {
 		s.err = err
 	}

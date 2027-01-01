@@ -2,8 +2,8 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/database"
@@ -24,12 +24,6 @@ type LogCleanupService struct {
 	settingsRepo *repository.SettingsRepository
 	logger       *logger.Logger
 	stopChan     chan struct{}
-
-	// mu guards ticker/interval, which are read by the worker goroutine and
-	// written by Start/Stop/runCleanup/UpdateSettings.
-	mu       sync.Mutex
-	ticker   *time.Ticker
-	interval time.Duration
 }
 
 // NewLogCleanupService creates a new log cleanup service
@@ -46,96 +40,63 @@ func NewLogCleanupService(
 	}
 }
 
-// Start starts the log cleanup service
-func (s *LogCleanupService) Start(ctx context.Context) error {
+// Start starts the log cleanup service. It looks at the settings every minute
+// and runs when they changed or the cleanup interval has passed.
+func (s *LogCleanupService) Start(ctx context.Context) {
 	s.logger.Info("starting log cleanup service")
-
-	// Get initial settings
-	settings, err := s.settingsRepo.GetAll(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get settings: %w", err)
-	}
-
-	if !settings.LogRetention.Enabled {
-		s.logger.Info("log cleanup is disabled")
-		return nil
-	}
-
-	// Set initial interval
-	interval := time.Duration(settings.LogRetention.CleanupIntervalHours) * time.Hour
-	if interval <= 0 {
-		interval = time.Hour
-	}
-	s.mu.Lock()
-	s.ticker = time.NewTicker(interval)
-	s.interval = interval
-	tickC := s.ticker.C
-	s.mu.Unlock()
-
-	// Run cleanup immediately on start
 	go func() {
-		if err := s.runCleanup(ctx); err != nil {
-			s.logger.Error("failed to run initial cleanup", "error", err)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		var applied models.LogRetentionSettings
+		var lastRun time.Time
+		for {
+			if settings, err := s.settingsRepo.GetAll(ctx); err != nil {
+				s.logger.Error("log cleanup: failed to get settings", "error", err)
+			} else if cfg := settings.LogRetention; cfg != applied || time.Since(lastRun) >= cleanupInterval(cfg) {
+				if err := s.runCleanup(ctx, cfg); err != nil {
+					s.logger.Error("log cleanup failed", "error", err)
+				} else {
+					applied, lastRun = cfg, time.Now()
+				}
+			}
+			select {
+			case <-ticker.C:
+			case <-s.stopChan:
+				return
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
+}
 
-	// Start background worker. It reads from the ticker channel captured above;
-	// interval changes are applied via Reset (which keeps the same channel),
-	// never by reassigning the ticker out from under this goroutine.
-	go s.worker(ctx, tickC)
-
-	return nil
+func cleanupInterval(cfg models.LogRetentionSettings) time.Duration {
+	return max(time.Duration(cfg.CleanupIntervalHours)*time.Hour, time.Hour)
 }
 
 // Stop stops the log cleanup service
 func (s *LogCleanupService) Stop() {
 	s.logger.Info("stopping log cleanup service")
 	close(s.stopChan)
-	s.mu.Lock()
-	if s.ticker != nil {
-		s.ticker.Stop()
-	}
-	s.mu.Unlock()
 }
 
-// worker runs the cleanup job periodically. tickC is the ticker channel
-// captured at start; it stays valid across Reset (interval changes) and Stop.
-func (s *LogCleanupService) worker(ctx context.Context, tickC <-chan time.Time) {
-	for {
-		select {
-		case <-tickC:
-			if err := s.runCleanup(ctx); err != nil {
-				s.logger.Error("cleanup job failed", "error", err)
-			}
-		case <-s.stopChan:
-			s.logger.Info("log cleanup worker stopped")
-			return
-		case <-ctx.Done():
-			s.logger.Info("log cleanup worker context cancelled")
-			return
+// runCleanup applies cfg: it purges old rows on plain PostgreSQL and sets
+// TimescaleDB's own policies otherwise. An error is retried a minute later.
+func (s *LogCleanupService) runCleanup(ctx context.Context, cfg models.LogRetentionSettings) error {
+	if !cfg.Enabled {
+		s.logger.Info("log cleanup is disabled")
+		if !s.db.HasTimescale() {
+			return nil
 		}
-	}
-}
-
-// runCleanup performs the actual cleanup
-func (s *LogCleanupService) runCleanup(ctx context.Context) error {
-	s.logger.Info("running log cleanup")
-
-	// Get current settings
-	settings, err := s.settingsRepo.GetAll(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get settings: %w", err)
-	}
-
-	if !settings.LogRetention.Enabled {
-		s.logger.Info("log cleanup is disabled, skipping")
-		return nil
+		// TimescaleDB runs the policy by itself, so skipping is not enough.
+		_, err := s.db.Pool.Exec(ctx, `SELECT remove_retention_policy('logs', if_exists => true)`)
+		return err
 	}
 
 	// Plain PostgreSQL has no retention/compression policies: delete in batches.
 	if !s.db.HasTimescale() {
 		repo := repository.NewLogRepository(s.db)
-		if n, err := repo.PurgeOlderThan(ctx, "logs", settings.LogRetention.RetentionDays, purgeBatch); err != nil {
+		if n, err := repo.PurgeOlderThan(ctx, "logs", cfg.RetentionDays, purgeBatch); err != nil {
 			s.logger.Error("failed to purge old logs", "error", err)
 		} else {
 			s.logger.Info("purged old logs", "rows", n)
@@ -148,38 +109,7 @@ func (s *LogCleanupService) runCleanup(ctx context.Context) error {
 		return nil
 	}
 
-	// Update retention policy
-	if err := s.updateRetentionPolicy(ctx, settings.LogRetention); err != nil {
-		s.logger.Error("failed to update retention policy", "error", err)
-		// Don't return error, continue with other tasks
-	}
-
-	// Update compression policy
-	if err := s.updateCompressionPolicy(ctx, settings.LogRetention); err != nil {
-		s.logger.Error("failed to update compression policy", "error", err)
-		// Don't return error, continue with other tasks
-	}
-
-	// Update ticker if the configured interval actually changed vs. the one the
-	// ticker is currently running at (stored in s.interval).
-	newInterval := time.Duration(settings.LogRetention.CleanupIntervalHours) * time.Hour
-	if newInterval <= 0 {
-		newInterval = time.Hour
-	}
-	s.mu.Lock()
-	if s.ticker != nil && newInterval != s.interval {
-		s.ticker.Reset(newInterval)
-		s.interval = newInterval
-		s.logger.Info("updated cleanup interval", "hours", settings.LogRetention.CleanupIntervalHours)
-	}
-	s.mu.Unlock()
-
-	s.logger.Info("log cleanup completed",
-		"retention_days", settings.LogRetention.RetentionDays,
-		"compression_after_days", settings.LogRetention.CompressionAfterDays,
-	)
-
-	return nil
+	return errors.Join(s.updateRetentionPolicy(ctx, cfg), s.updateCompressionPolicy(ctx, cfg))
 }
 
 // updateRetentionPolicy updates the TimescaleDB retention policy
@@ -216,54 +146,5 @@ func (s *LogCleanupService) updateCompressionPolicy(ctx context.Context, config 
 	}
 
 	s.logger.Info("updated compression policy", "compression_after_days", config.CompressionAfterDays)
-	return nil
-}
-
-// UpdateSettings updates the cleanup service with new settings
-func (s *LogCleanupService) UpdateSettings(ctx context.Context) error {
-	settings, err := s.settingsRepo.GetAll(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get settings: %w", err)
-	}
-
-	if !settings.LogRetention.Enabled {
-		s.logger.Info("log cleanup disabled")
-		s.mu.Lock()
-		if s.ticker != nil {
-			s.ticker.Stop()
-		}
-		s.mu.Unlock()
-		return nil
-	}
-
-	interval := time.Duration(settings.LogRetention.CleanupIntervalHours) * time.Hour
-	if interval <= 0 {
-		interval = time.Hour
-	}
-
-	s.mu.Lock()
-	if s.ticker != nil {
-		// Reset the existing ticker (keeps the same channel the worker reads)
-		// instead of reassigning it out from under the worker goroutine.
-		s.ticker.Reset(interval)
-		s.interval = interval
-		s.mu.Unlock()
-	} else {
-		// No ticker yet (service was started while disabled): create one and
-		// start a worker bound to its channel.
-		s.ticker = time.NewTicker(interval)
-		s.interval = interval
-		tickC := s.ticker.C
-		s.mu.Unlock()
-		go s.worker(ctx, tickC)
-	}
-
-	// Run cleanup immediately
-	go func() {
-		if err := s.runCleanup(ctx); err != nil {
-			s.logger.Error("failed to run cleanup after settings update", "error", err)
-		}
-	}()
-
 	return nil
 }

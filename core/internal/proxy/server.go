@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/database"
@@ -90,9 +91,13 @@ type Server struct {
 	rateLimitMw    *RateLimitMiddleware
 	proxyRepo      *repository.ProxyRepository
 	settingsRepo   *repository.SettingsRepository
-	refreshTicker  *time.Ticker
-	cleanupTicker  *time.Ticker
-	stopChan       chan struct{}
+	// reloadMu serializes ReloadSettings; reloadPending is set while the
+	// selector for the current settings is not in use yet.
+	reloadMu      sync.Mutex
+	reloadPending atomic.Bool
+	refreshTicker *time.Ticker
+	cleanupTicker *time.Ticker
+	stopChan      chan struct{}
 }
 
 // New creates a new proxy server instance
@@ -208,6 +213,11 @@ func (s *Server) startBackgroundTasks() {
 					} else {
 						s.logger.Debug("proxy list refreshed")
 					}
+					if s.reloadPending.Load() {
+						if err := s.ReloadSettings(ctx); err != nil {
+							s.logger.Warn("rotation settings not applied yet", "error", err)
+						}
+					}
 					cancel()
 				})
 			case <-s.stopChan:
@@ -270,6 +280,8 @@ func (s *Server) InvalidateUser(username string) {
 
 // ReloadSettings reloads settings from database and updates components
 func (s *Server) ReloadSettings(ctx context.Context) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	settings, err := s.settingsRepo.GetAll(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
@@ -288,7 +300,11 @@ func (s *Server) ReloadSettings(ctx context.Context) error {
 		return fmt.Errorf("failed to create new selector: %w", err)
 	}
 
-	if err := newSelector.Refresh(ctx); err != nil {
+	// With no live proxy the old selector stays, so a lone proxy marked failed
+	// keeps working; the refresh ticker tries again until the new one loads.
+	err = newSelector.Refresh(ctx)
+	s.reloadPending.Store(err != nil)
+	if err != nil {
 		return fmt.Errorf("failed to refresh new selector: %w", err)
 	}
 

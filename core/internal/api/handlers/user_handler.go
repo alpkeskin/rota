@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -81,7 +82,7 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	u, err := h.userRepo.Create(r.Context(), req)
 	if err != nil {
 		h.logger.Error("create user failed", "error", err)
-		http.Error(w, `{"error":"failed to create user: `+err.Error()+`"}`, http.StatusInternalServerError)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create user: " + err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusCreated, u)
@@ -149,6 +150,11 @@ func (h *UserHandler) ExportWorkingProxies(w http.ResponseWriter, r *http.Reques
 	}
 
 	user, err := h.userRepo.Authenticate(r.Context(), username, password)
+	if err != nil && !errors.Is(err, repository.ErrBadCredentials) {
+		h.logger.Error("export: credential check failed", "error", err)
+		http.Error(w, `{"error":"could not check credentials"}`, http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil || user == nil {
 		http.Error(w, `{"error":"invalid user credentials"}`, http.StatusUnauthorized)
 		return
@@ -239,6 +245,3 @@ func (h *UserHandler) ExportWorkingProxies(w http.ResponseWriter, r *http.Reques
 		fmt.Fprintln(w, line)
 	}
 }
-
-
-

@@ -108,7 +108,7 @@ func TestBuildChainAppliesProtocolFilterToManualPool(t *testing.T) {
 	// Every selection must be the socks5 member; before the fix the selector
 	// saw no filter and round-robin served the http proxy too.
 	for i := 0; i < 3; i++ {
-		p, err := sel.Select(ctx)
+		p, err := sel.Select(ctx, nil)
 		if err != nil {
 			t.Fatalf("select %d: %v", i, err)
 		}

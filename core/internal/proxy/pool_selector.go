@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/models"
@@ -35,6 +36,27 @@ type PoolSelector struct {
 	// missing from the map can't be targeted.
 	targeting map[int]*providers.Targeting
 	tIdx      int // round-robin position among targeted candidates
+
+	loadMu   sync.Mutex // held while ensureFresh loads, so others wait for the list
+	loadedAt time.Time  // last successful Refresh, guarded by mu
+}
+
+// selectorMaxAge is how old a pool's proxy list may be when a user's chain is
+// built on it; the refresh loop runs at the same interval.
+const selectorMaxAge = 30 * time.Second
+
+// ensureFresh loads the pool unless it was loaded recently. Only pools with a
+// signed-in user are refreshed in the background, so the list can be hours old.
+func (ps *PoolSelector) ensureFresh(ctx context.Context) error {
+	ps.loadMu.Lock()
+	defer ps.loadMu.Unlock()
+	ps.mu.Lock()
+	fresh := time.Since(ps.loadedAt) < selectorMaxAge
+	ps.mu.Unlock()
+	if fresh {
+		return nil
+	}
+	return ps.Refresh(ctx)
 }
 
 // NewPoolSelector creates a PoolSelector for the given pool.
@@ -129,6 +151,7 @@ func (ps *PoolSelector) Refresh(ctx context.Context) error {
 	ps.mu.Lock()
 	ps.proxies = proxies
 	ps.targeting = targeting
+	ps.loadedAt = time.Now()
 	// fix out-of-bounds indices after refresh
 	if ps.rrIdx >= len(proxies) {
 		ps.rrIdx = 0
@@ -148,39 +171,50 @@ func (ps *PoolSelector) HasActive() bool {
 	return len(ps.proxies) > 0
 }
 
-// Select picks the next proxy according to the pool's rotation method.
-func (ps *PoolSelector) Select(_ context.Context) (*models.Proxy, error) {
+// Select picks the next proxy not in tried according to the pool's rotation
+// method.
+func (ps *PoolSelector) Select(_ context.Context, tried map[int]bool) (*models.Proxy, error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
-	if len(ps.proxies) == 0 {
+	n := len(ps.proxies)
+	if n == 0 {
 		return nil, fmt.Errorf("pool %d has no active proxies", ps.poolID)
 	}
 
+	start := ps.rrIdx
 	switch ps.method {
 	case "random":
 		// math/rand/v2: per-goroutine, lock-free; crypto randomness isn't needed
 		// for pool load balancing (matches RandomSelector).
-		return ps.proxies[rand.IntN(len(ps.proxies))], nil
-
+		start = rand.IntN(n)
 	case "stick":
-		p := ps.proxies[ps.stickIdx]
+		start = ps.stickIdx
+	}
+	i := nextUntried(ps.proxies, start, tried)
+	if i < 0 {
+		return nil, errNoUntried
+	}
+
+	switch ps.method {
+	case "random":
+	case "stick":
+		if i != ps.stickIdx {
+			break // a retry; one failure must not move everyone off the sticky proxy
+		}
 		ps.stickServed++
 		if ps.stick <= 0 {
 			ps.stick = 10
 		}
 		if ps.stickServed >= ps.stick {
 			// advance to next proxy round-robin style
-			ps.stickIdx = (ps.stickIdx + 1) % len(ps.proxies)
+			ps.stickIdx = (ps.stickIdx + 1) % n
 			ps.stickServed = 0
 		}
-		return p, nil
-
 	default: // roundrobin
-		p := ps.proxies[ps.rrIdx]
-		ps.rrIdx = (ps.rrIdx + 1) % len(ps.proxies)
-		return p, nil
+		ps.rrIdx = (i + 1) % n
 	}
+	return ps.proxies[i], nil
 }
 
 // RemoveProxy removes a specific proxy from the in-memory list (called after failure).
@@ -240,7 +274,7 @@ func upstreamOf(p *models.Proxy) providers.Upstream {
 // With no capable proxy it returns the keys no proxy here supports.
 func (ps *PoolSelector) SelectFor(ctx context.Context, t providers.Target, tried map[int]bool) (*models.Proxy, *providers.Targeting, []string, error) {
 	if t.IsZero() {
-		p, err := ps.Select(ctx)
+		p, err := ps.Select(ctx, tried)
 		return p, nil, nil, err
 	}
 	ps.mu.Lock()

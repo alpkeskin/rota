@@ -150,10 +150,16 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 	var proxyID int
 	var took time.Duration
 	var err error
+	var pooled, targeted bool
 
 	reqCtx := r.Context()
 	if chain, ok := reqCtx.Value(UserChainContextKey).(*PoolChain); ok && chain != nil {
-		upstreamConn, proxyID, took, err = chain.ConnectWithRetry(host, reqCtx, h.getSettings(), h.tracker, h.logger)
+		var pk pick
+		pooled = true
+		upstreamConn, pk, took, err = chain.ConnectWithRetry(host, reqCtx, h.getSettings(), h.tracker, h.logger)
+		if err == nil {
+			proxyID, targeted = pk.proxy.ID, pk.targeted
+		}
 	} else {
 		upstreamConn, proxyID, took, err = h.connectThroughProxy(host, reqCtx)
 	}
@@ -221,14 +227,17 @@ func (h *UpstreamProxyHandler) HandleConnectRequest(w http.ResponseWriter, r *ht
 		}
 		if !tunnelOK {
 			record.ErrorMessage = copyErr.Error()
+			// The same rules as for a failed dial (see pick.recordFailure).
+			record.KeepStatus = pooled || tunnelUnanswered(copyErr)
+			record.LogOnly = targeted
 		}
 		h.tracker.RecordRequest(context.Background(), record) //nolint:errcheck
 	}
 }
 
-// hopHeaders are hop-by-hop headers that must not be forwarded from the
-// upstream response to the client (RFC 7230 §6.1). Keys are in canonical
-// http.Header form to match resp.Header's canonicalization.
+// hopHeaders are hop-by-hop headers that must not be forwarded in either
+// direction (RFC 7230 §6.1). Keys are in canonical
+// http.Header form to match http.Header's canonicalization.
 var hopHeaders = map[string]struct{}{
 	"Connection":          {},
 	"Proxy-Connection":    {},
@@ -241,7 +250,6 @@ var hopHeaders = map[string]struct{}{
 	"Upgrade":             {},
 }
 
-// copyResponse writes an *http.Response to an http.ResponseWriter.
 // proxyError answers with an error the proxy port made itself, marked with
 // Proxy-Status (RFC 9209) so clients can tell it from a site's own error.
 func proxyError(w http.ResponseWriter, msg string, code int) {
@@ -249,6 +257,21 @@ func proxyError(w http.ResponseWriter, msg string, code int) {
 	http.Error(w, msg, code)
 }
 
+// flushWriter sends every chunk on at once.
+type flushWriter struct{ http.ResponseWriter }
+
+func (f flushWriter) Write(p []byte) (int, error) {
+	n, err := f.ResponseWriter.Write(p)
+	if err == nil {
+		http.NewResponseController(f.ResponseWriter).Flush() //nolint:errcheck
+	}
+	return n, err
+}
+
+// copyResponse writes an *http.Response to an http.ResponseWriter. A body that
+// breaks off aborts the client's connection (http.ErrAbortHandler): returning
+// would end a chunked reply normally, and the client would take half a page for
+// a whole one.
 func copyResponse(w http.ResponseWriter, resp *http.Response) {
 	if resp == nil {
 		proxyError(w, "empty upstream response", http.StatusBadGateway)
@@ -272,7 +295,13 @@ func copyResponse(w http.ResponseWriter, resp *http.Response) {
 	// Use pooled buffer for the body copy
 	buf := bufPool.Get().([]byte)
 	defer bufPool.Put(buf)
-	io.CopyBuffer(w, resp.Body, buf) //nolint:errcheck
+	var dst io.Writer = w
+	if resp.ContentLength == -1 { // may be a live stream, e.g. server-sent events
+		dst = flushWriter{w}
+	}
+	if _, err := io.CopyBuffer(dst, resp.Body, buf); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // sendWithRetry attempts to send the request with retry and fallback logic
@@ -280,7 +309,7 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 	settings := h.getSettings()
 	selector := h.getSelector()
 
-	maxFallbackRetries := settings.FallbackMaxRetries
+	maxFallbackRetries := max(settings.FallbackMaxRetries, 1) // 0 would try no proxy at all
 	if !settings.Fallback {
 		maxFallbackRetries = 1
 	}
@@ -304,13 +333,12 @@ func (h *UpstreamProxyHandler) sendWithRetry(req *http.Request, ctx context.Cont
 		if lastErr != nil && !canRetry() {
 			break
 		}
-		selectedProxy, err := selector.Select(ctx)
+		selectedProxy, err := selector.Select(ctx, triedProxies)
 		if err != nil {
+			if lastErr != nil {
+				break // every proxy was tried
+			}
 			return nil, 0, 0, fmt.Errorf("no proxy available: %w", err)
-		}
-
-		if triedProxies[selectedProxy.ID] {
-			continue
 		}
 		triedProxies[selectedProxy.ID] = true
 
@@ -436,7 +464,7 @@ func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Cont
 	settings := h.getSettings()
 	selector := h.getSelector()
 
-	maxFallbackRetries := settings.FallbackMaxRetries
+	maxFallbackRetries := max(settings.FallbackMaxRetries, 1) // 0 would try no proxy at all
 	if !settings.Fallback {
 		maxFallbackRetries = 1
 	}
@@ -450,13 +478,12 @@ func (h *UpstreamProxyHandler) connectThroughProxy(host string, ctx context.Cont
 	triedProxies := make(map[int]bool)
 
 	for fallbackAttempt := 0; fallbackAttempt < maxFallbackRetries; fallbackAttempt++ {
-		selectedProxy, err := selector.Select(ctx)
+		selectedProxy, err := selector.Select(ctx, triedProxies)
 		if err != nil {
+			if lastErr != nil {
+				break // every proxy was tried
+			}
 			return nil, 0, 0, fmt.Errorf("no proxy available: %w", err)
-		}
-
-		if triedProxies[selectedProxy.ID] {
-			continue
 		}
 		triedProxies[selectedProxy.ID] = true
 
@@ -507,17 +534,6 @@ func (h *UpstreamProxyHandler) tryConnectWithRetries(selectedProxy *models.Proxy
 
 // removeHopByHopHeaders removes hop-by-hop headers that shouldn't be proxied
 func (h *UpstreamProxyHandler) removeHopByHopHeaders(req *http.Request) {
-	hopByHopHeaders := []string{
-		"Connection",
-		"Keep-Alive",
-		"Proxy-Authenticate",
-		"Proxy-Authorization",
-		"Te",
-		"Trailers",
-		"Transfer-Encoding",
-		"Upgrade",
-	}
-
 	// Headers named in Connection are hop-by-hop too; read it before deleting it.
 	for _, line := range req.Header.Values("Connection") {
 		for _, name := range strings.Split(line, ",") {
@@ -526,8 +542,12 @@ func (h *UpstreamProxyHandler) removeHopByHopHeaders(req *http.Request) {
 			}
 		}
 	}
-	for _, header := range hopByHopHeaders {
+	for header := range hopHeaders {
 		req.Header.Del(header)
+	}
+	// net/http would add its own "Go-http-client" to a request without one.
+	if _, ok := req.Header["User-Agent"]; !ok {
+		req.Header.Set("User-Agent", "")
 	}
 }
 

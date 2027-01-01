@@ -134,9 +134,7 @@ func run() error {
 
 	// Create and start log cleanup service
 	logCleanupService := services.NewLogCleanupService(db, settingsRepo, log)
-	if err := logCleanupService.Start(ctx); err != nil {
-		log.Warn("failed to start log cleanup service", "error", err)
-	}
+	logCleanupService.Start(ctx)
 	defer logCleanupService.Stop()
 
 	// Create servers

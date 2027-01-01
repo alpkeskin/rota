@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/alpkeskin/rota/core/internal/models"
+	"github.com/alpkeskin/rota/core/internal/repository"
 	"github.com/alpkeskin/rota/core/pkg/logger"
 )
 
@@ -27,10 +27,10 @@ func (f *fakeUsers) Authenticate(_ context.Context, username, password string) (
 	f.calls.Add(1)
 	u, ok := f.users[username+":"+password]
 	if !ok {
-		return nil, errors.New("invalid credentials")
+		return nil, repository.ErrBadCredentials
 	}
 	if !u.Enabled {
-		return nil, errors.New("user disabled")
+		return nil, repository.ErrBadCredentials
 	}
 	return &u, nil
 }

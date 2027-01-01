@@ -129,7 +129,7 @@ export default function UsersPage() {
           enabled: form.enabled,
           allow_working_proxies_export: form.allow_working_proxies_export,
           allow_mcp: form.allow_mcp,
-          main_pool_id: form.main_pool_id,
+          main_pool_id: form.main_pool_id ?? 0, // 0 removes the pool; null would keep it
           fallback_pool_ids: form.fallback_pool_ids,
           max_retries: form.max_retries,
           requests_per_minute: form.requests_per_minute,

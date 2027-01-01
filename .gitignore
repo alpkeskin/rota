@@ -64,3 +64,7 @@ rota_brain/
 CLAUDE.md
 # Internal planning docs (specs, plans): kept locally, not shipped
 docs/superpowers/
+
+# The film: posted on X, not kept here
+/static/brand/film/
+/static/brand/video.mp4

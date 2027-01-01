@@ -824,9 +824,11 @@ func (g *GeoIPService) Metrics() *GeoIPMetricsSnapshot {
 
 // lookupMaxMind performs local GeoIP lookup using MaxMind DB reader.
 func (g *GeoIPService) lookupMaxMind(ipStr string) (*models.GeoInfo, error) {
+	// Held for the whole lookup: a database update closes the old reader, which
+	// unmaps the memory being read.
 	g.mu.RLock()
+	defer g.mu.RUnlock()
 	reader := g.maxmindReader
-	g.mu.RUnlock()
 
 	if reader == nil {
 		return nil, fmt.Errorf("maxmind reader is not initialized")
