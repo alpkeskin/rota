@@ -157,6 +157,11 @@ func (h *HealthChecker) checkProxy(ctx context.Context, proxy *models.Proxy, che
 	duration := int(time.Since(startTime).Milliseconds())
 
 	if err != nil {
+		if ctx.Err() != nil {
+			// The check was called off (closed tab, deadline, shutdown), which
+			// says nothing about the proxy.
+			return nil, fmt.Errorf("check not finished: %w", ctx.Err())
+		}
 		result.Status = "failed"
 		errMsg := err.Error()
 

@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// ErrProxyExists is returned by Create for an address and protocol already stored.
+var ErrProxyExists = errors.New("proxy already exists")
+
 // ProxyRepository handles proxy database operations
 type ProxyRepository struct {
 	db *database.DB
@@ -214,7 +217,7 @@ func (r *ProxyRepository) Create(ctx context.Context, req models.CreateProxyRequ
 		// Check if it's a unique constraint violation
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return nil, fmt.Errorf("proxy with address %s and protocol %s already exists", req.Address, req.Protocol)
+			return nil, fmt.Errorf("%w: %s (%s)", ErrProxyExists, req.Address, req.Protocol)
 		}
 		return nil, fmt.Errorf("failed to create proxy: %w", err)
 	}
@@ -316,7 +319,7 @@ func (r *ProxyRepository) DeleteAll(ctx context.Context) (int, error) {
 	return int(tag.RowsAffected()), nil
 }
 
-// DeleteDeadProxies removes proxies that have been in failed status for more than maxDays days
+// DeleteDeadProxies removes proxies that have been in failed status for more than maxFailedDays days
 // and optionally those with success rate below minSuccessRate (0 = disabled)
 func (r *ProxyRepository) DeleteDeadProxies(ctx context.Context, maxFailedDays int, minSuccessRate float64) (int, error) {
 	var total int64
@@ -325,7 +328,7 @@ func (r *ProxyRepository) DeleteDeadProxies(ctx context.Context, maxFailedDays i
 		tag, err := r.db.Pool.Exec(ctx, `
 			DELETE FROM proxies
 			WHERE status = 'failed'
-			  AND last_check < NOW() - ($1 || ' days')::INTERVAL`,
+			  AND failed_since < NOW() - make_interval(days => $1)`,
 			maxFailedDays)
 		if err != nil {
 			return 0, fmt.Errorf("failed to delete dead proxies by age: %w", err)

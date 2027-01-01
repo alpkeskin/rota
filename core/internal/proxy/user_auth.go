@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -135,12 +134,15 @@ func (m *UserAuthMiddleware) HandleRequest(req *http.Request) (*http.Request, *h
 		// legacy single-user auth ONLY when it is actually enforcing (AUD-1):
 		// if legacy is disabled we must reject, never allow through.
 		if m.legacy != nil && m.legacy.IsEnabled() {
-			// Legacy enabled: it authoritatively accepts (nil) or rejects (407).
-			if _, resp := m.legacy.HandleRequest(req); resp != nil {
-				return req, resp
+			// Legacy auth passed with these same credentials → allow without pool chain.
+			if _, resp := m.legacy.HandleRequest(req); resp == nil {
+				return req, nil
 			}
-			// legacy auth passed with these same credentials → allow without pool chain
-			return req, nil
+		}
+		// The check could not run (database down): a 407 would tell a valid
+		// client that its password is wrong.
+		if !errors.Is(err, repository.ErrBadCredentials) {
+			return req, textResponse(http.StatusServiceUnavailable, "could not check credentials, try again")
 		}
 		// No valid auth path for these credentials → reject.
 		return req, unauthorized()
@@ -178,15 +180,19 @@ func (m *UserAuthMiddleware) resolveTarget(ctx context.Context, username, passwo
 		return chain, providers.Target{}, err
 	}
 	if perr == nil {
-		if chain, err := m.resolve(ctx, base, password); err == nil {
+		chain, err := m.resolve(ctx, base, password)
+		if err == nil {
 			return chain, t, nil
+		}
+		if !errors.Is(err, repository.ErrBadCredentials) {
+			return nil, providers.Target{}, err
 		}
 	}
 	chain, err := m.resolve(ctx, username, password)
 	if err == nil {
 		return chain, providers.Target{}, nil
 	}
-	if perr != nil {
+	if perr != nil && errors.Is(err, repository.ErrBadCredentials) {
 		return nil, providers.Target{}, perr
 	}
 	return nil, providers.Target{}, err
@@ -206,7 +212,7 @@ func (m *UserAuthMiddleware) resolve(ctx context.Context, username, password str
 	if hit && now.Before(entry.expiresAt) {
 		digest := sha256.Sum256([]byte(password))
 		if subtle.ConstantTimeCompare(digest[:], entry.pwDigest[:]) != 1 {
-			return nil, fmt.Errorf("invalid credentials")
+			return nil, repository.ErrBadCredentials
 		}
 		return entry.chain, nil
 	}
@@ -275,11 +281,9 @@ func (m *UserAuthMiddleware) buildChain(ctx context.Context, user *models.ProxyU
 
 	selectors := make([]*PoolSelector, 0, len(pools))
 	for _, p := range pools {
-		sel, fresh := m.sharedSelector(p)
-		if fresh {
-			if err := sel.Refresh(ctx); err != nil {
-				m.logger.Warn("pool selector refresh failed", "pool_id", p.ID, "error", err)
-			}
+		sel := m.sharedSelector(p)
+		if err := sel.ensureFresh(ctx); err != nil {
+			m.logger.Warn("pool selector refresh failed", "pool_id", p.ID, "error", err)
 		}
 		selectors = append(selectors, sel)
 	}
@@ -290,17 +294,16 @@ func (m *UserAuthMiddleware) buildChain(ctx context.Context, user *models.ProxyU
 
 // sharedSelector returns the selector for pool p, shared by all chains. A
 // pool whose rotation settings changed gets a new one (chains built before
-// keep the old one until their cache entry expires); fresh reports a new,
-// not yet loaded selector.
-func (m *UserAuthMiddleware) sharedSelector(p models.ProxyPool) (sel *PoolSelector, fresh bool) {
+// keep the old one until their cache entry expires).
+func (m *UserAuthMiddleware) sharedSelector(p models.ProxyPool) *PoolSelector {
 	m.selMu.Lock()
 	defer m.selMu.Unlock()
 	if s, ok := m.selectors[p.ID]; ok && s.sameSettings(p) {
-		return s, false
+		return s
 	}
 	s := NewPoolSelector(m.db, p)
 	m.selectors[p.ID] = s
-	return s, true
+	return s
 }
 
 // hasProxyUsers reports whether any proxy_users are configured, with a 30s TTL
@@ -430,9 +433,11 @@ func parseProxyAuth(req *http.Request) (string, string, bool) {
 
 // badRequest builds a plain-text 400, for a malformed target in the proxy
 // username (not 407, so clients don't retry with credentials).
-func badRequest(msg string) *http.Response {
+func badRequest(msg string) *http.Response { return textResponse(http.StatusBadRequest, msg) }
+
+func textResponse(code int, msg string) *http.Response {
 	resp := &http.Response{
-		StatusCode: http.StatusBadRequest,
+		StatusCode: code,
 		ProtoMajor: 1,
 		ProtoMinor: 1,
 		Header:     make(http.Header),

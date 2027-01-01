@@ -141,11 +141,6 @@ All keys, pool defaults and the templates for a custom gateway are under [Reside
 
 ### Integrations
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="static/integrations-page-dark.png">
-  <img src="static/integrations-page.png" alt="Integrations page: providers with what they support and a Connect button" width="720">
-</picture>
-
 | Provider | Proxy types | Targeting | Balance |
 |---|---|---|---|
 | [Byteful](docs/sources-and-pools.md#integrations) | ISP, datacenter, residential, mobile | Yes | Yes |
@@ -172,7 +167,6 @@ Tools, limits and other clients are under [AI agents](docs/mcp.md).
 
 - **Sell proxies.** You bring your own.
 - **Get around blocks.** It tries another proxy when a connection fails, not when a site answers `403`. Over HTTPS it cannot even see that answer.
-- **Switch proxies in every mode.** Time-based rotation and sticky pools with a high count can stay on a proxy that just failed ([details](docs/sources-and-pools.md#rotation-strategies)).
 - **Check every proxy by itself.** Health checks on a schedule run for pools that have them turned on.
 - **Repeat a request whose body was already sent**, because the site may have acted on it.
 

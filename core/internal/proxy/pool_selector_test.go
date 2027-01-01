@@ -77,7 +77,7 @@ func TestPoolSelector_RefreshWithProtocolFilter(t *testing.T) {
 		t.Fatal("expected active candidates after refresh with protocol filter")
 	}
 	for i := 0; i < 3; i++ {
-		p, err := ps.Select(ctx)
+		p, err := ps.Select(ctx, nil)
 		if err != nil {
 			t.Fatalf("select %d: %v", i, err)
 		}
@@ -95,7 +95,7 @@ func TestPoolSelector_RefreshWithProtocolFilter(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for i := 0; i < 3; i++ {
-		p, err := psAll.Select(ctx)
+		p, err := psAll.Select(ctx, nil)
 		if err != nil {
 			t.Fatalf("select %d: %v", i, err)
 		}

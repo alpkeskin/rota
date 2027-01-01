@@ -653,6 +653,32 @@ var migrations = []Migration{
 			DROP TABLE IF EXISTS pool_protocol_filters;
 		`,
 	},
+	{
+		// Auto-removal counts the days since a proxy failed; last_check can't
+		// say, since every check renews it. Proxies failed before this
+		// migration start counting now. A trigger, because several statements
+		// write the status.
+		Version:     33,
+		Description: "Track when a proxy was marked failed",
+		Up: `
+			ALTER TABLE proxies ADD COLUMN IF NOT EXISTS failed_since TIMESTAMP;
+			UPDATE proxies SET failed_since = NOW() WHERE status = 'failed';
+			CREATE OR REPLACE FUNCTION set_proxy_failed_since() RETURNS trigger AS $$
+			BEGIN
+				NEW.failed_since := CASE WHEN NEW.status = 'failed' THEN COALESCE(OLD.failed_since, NOW()) END;
+				RETURN NEW;
+			END
+			$$ LANGUAGE plpgsql;
+			DROP TRIGGER IF EXISTS proxies_failed_since ON proxies;
+			CREATE TRIGGER proxies_failed_since BEFORE UPDATE OF status ON proxies
+				FOR EACH ROW EXECUTE FUNCTION set_proxy_failed_since();
+		`,
+		Down: `
+			DROP TRIGGER IF EXISTS proxies_failed_since ON proxies;
+			DROP FUNCTION IF EXISTS set_proxy_failed_since();
+			ALTER TABLE proxies DROP COLUMN IF EXISTS failed_since;
+		`,
+	},
 }
 
 // Migrate runs all pending migrations

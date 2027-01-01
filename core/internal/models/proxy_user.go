@@ -48,8 +48,8 @@ type UpdateProxyUserRequest struct {
 	Enabled                   *bool  `json:"enabled,omitempty"`
 	AllowWorkingProxiesExport *bool  `json:"allow_working_proxies_export,omitempty"`
 	AllowMCP                  *bool  `json:"allow_mcp,omitempty"`
-	MainPoolID                *int   `json:"main_pool_id"`         // null clears it
-	FallbackPoolIDs           []int  `json:"fallback_pool_ids"`    // replaces list
+	MainPoolID                *int   `json:"main_pool_id"`      // 0 clears it, null keeps it
+	FallbackPoolIDs           []int  `json:"fallback_pool_ids"` // replaces list
 	MaxRetries                int    `json:"max_retries,omitempty"`
 	RequestsPerMinute         *int   `json:"requests_per_minute,omitempty"`
 }

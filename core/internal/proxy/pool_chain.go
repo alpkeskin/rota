@@ -95,18 +95,8 @@ func (c *PoolChain) pickProxy(ctx context.Context, tried map[int]bool) (pick, er
 	for i, sel := range c.selectors {
 		t := EffectiveTarget(sel.defaultTarget, client, c.userID, sel.poolID, now)
 		if t.IsZero() {
-			if !sel.HasActive() {
-				continue
-			}
-			// Try up to len(proxies) times to find an untried one in this pool
-			for attempt := 0; attempt < 10; attempt++ {
-				p, err := sel.Select(ctx)
-				if err != nil {
-					break
-				}
-				if !tried[p.ID] {
-					return pick{proxy: p, dial: p, selIdx: i}, nil
-				}
+			if p, err := sel.Select(ctx, tried); err == nil {
+				return pick{proxy: p, dial: p, selIdx: i}, nil
 			}
 			continue
 		}
@@ -315,14 +305,15 @@ func (c *PoolChain) SendWithRetry(
 }
 
 // ConnectWithRetry establishes a TCP tunnel (HTTPS CONNECT) through the chain.
-// The duration is that of the attempt that worked.
+// It returns the pick behind the tunnel; the duration is that of the attempt
+// that worked.
 func (c *PoolChain) ConnectWithRetry(
 	host string,
 	ctx context.Context,
 	rotationSettings *models.RotationSettings,
 	tracker *UsageTracker,
 	log *logger.Logger,
-) (net.Conn, int, time.Duration, error) {
+) (net.Conn, pick, time.Duration, error) {
 	tried := make(map[int]bool)
 	maxAttempts := c.maxRetry
 	if maxAttempts <= 0 {
@@ -333,7 +324,7 @@ func (c *PoolChain) ConnectWithRetry(
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		pk, err := c.pickProxy(ctx, tried)
 		if err != nil {
-			return nil, 0, 0, noProxyError(err, lastErr)
+			return nil, pick{}, 0, noProxyError(err, lastErr)
 		}
 		selectedProxy, selIdx := pk.proxy, pk.selIdx
 		tried[selectedProxy.ID] = true
@@ -362,10 +353,10 @@ func (c *PoolChain) ConnectWithRetry(
 
 		c.markSucceeded(selectedProxy.ID)
 		log.Debug("pool chain CONNECT: success", "proxy", selectedProxy.Address, "host", host)
-		return conn, selectedProxy.ID, took, nil
+		return conn, pk, took, nil
 	}
 
-	return nil, 0, 0, fmt.Errorf("all %d CONNECT attempts failed, last: %w", maxAttempts, lastErr)
+	return nil, pick{}, 0, fmt.Errorf("all %d CONNECT attempts failed, last: %w", maxAttempts, lastErr)
 }
 
 // connectViaProxyStandalone is a standalone version of connectViaProxy (no handler receiver needed).

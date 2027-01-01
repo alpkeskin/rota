@@ -4,14 +4,16 @@ package proxy
 
 import (
 	"net"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
 // trySplice attempts zero-copy transfer using Linux splice(2) syscall.
 // Returns (true, bytes written to dst, err) if splice was used, (false, 0, nil)
-// if caller should fall back to io.Copy (e.g. non-TCP connections).
-func trySplice(dst, src net.Conn) (bool, int64, error) {
+// if caller should fall back to io.Copy (e.g. non-TCP connections). onRead is
+// called with the size of every chunk before it is written to dst.
+func trySplice(dst, src net.Conn, onRead func(int64)) (bool, int64, error) {
 	// Both connections must be raw TCP to get file descriptors.
 	srcTCP, ok := src.(*net.TCPConn)
 	if !ok {
@@ -46,94 +48,60 @@ func trySplice(dst, src net.Conn) (bool, int64, error) {
 	// Use raw IoctlSetInt instead of Fcntl which may not be available on all archs.
 	unix.IoctlSetInt(pipeR, unix.F_SETPIPE_SZ, 65536) //nolint:errcheck
 
-	var spliceErr error
-	var copied int64
-
-	// The outer Read call gives us the src fd.
-	srcRC.Read(func(srcFD uintptr) bool {
-		// The inner Write call gives us the dst fd.
-		dstRC.Write(func(dstFD uintptr) bool {
-			copied, spliceErr = splicePump(int(srcFD), int(dstFD), pipeR, pipeW)
-			return true
-		})
-		return true
-	})
-
-	return true, copied, spliceErr
+	n, err := splicePump(srcRC, dstRC, pipeR, pipeW, onRead)
+	return true, n, err
 }
 
 // splicePump moves data: src → pipeW → pipeR → dst using splice(2).
 // Runs until src returns EOF (n==0) or an error occurs. Returns the bytes
 // written to dst; an error is a *copyError saying whether the src read or the
 // dst write failed.
-func splicePump(srcFD, dstFD, pipeR, pipeW int) (int64, error) {
-	const spliceFlags = unix.SPLICE_F_MOVE | unix.SPLICE_F_NONBLOCK
+func splicePump(src, dst syscall.RawConn, pipeR, pipeW int, onRead func(int64)) (int64, error) {
 	var total int64
-
 	for {
-		// Move data from src socket into the pipe write end.
-		n, err := unix.Splice(srcFD, nil, pipeW, nil, 65536, spliceFlags)
+		// Move data from src socket into the pipe write end. The pipe is empty
+		// here, so EAGAIN can only mean that src has nothing to read.
+		n, err := spliceWait(src.Read, func(fd int) (int64, error) { return spliceOnce(fd, pipeW, 65536) })
 		if err != nil {
-			if err == unix.EAGAIN {
-				if pollErr := pollFD(srcFD, false); pollErr != nil {
-					return total, &copyError{err: pollErr}
-				}
-				continue
-			}
-			if n == 0 {
-				return total, nil // EOF
-			}
 			return total, &copyError{err: err}
 		}
 		if n == 0 {
 			return total, nil // EOF — src closed
 		}
+		onRead(n)
 
 		// Drain the pipe into the dst socket.
-		for written := int64(0); written < int64(n); {
-			w, err := unix.Splice(pipeR, nil, dstFD, nil, int(int64(n)-written), spliceFlags)
+		for n > 0 {
+			w, err := spliceWait(dst.Write, func(fd int) (int64, error) { return spliceOnce(pipeR, fd, int(n)) })
 			if err != nil {
-				if err == unix.EAGAIN {
-					if pollErr := pollFD(dstFD, true); pollErr != nil {
-						return total, &copyError{write: true, err: pollErr}
-					}
-					continue
-				}
 				return total, &copyError{write: true, err: err}
 			}
-			written += int64(w)
-			total += int64(w)
+			n -= w
+			total += w
 		}
 	}
 }
 
-// pollFD waits for a file descriptor to become ready for reading or writing.
-func pollFD(fd int, write bool) error {
-	events := int16(unix.POLLIN)
-	if write {
-		events = unix.POLLOUT
+// spliceWait runs op on the connection's descriptor until it does not return
+// EAGAIN. wait is RawConn.Read or RawConn.Write: between attempts it parks the
+// goroutine in the runtime's poller. A poll(2) here would hold an OS thread for
+// as long as the tunnel is idle, and Go aborts the process at 10000 threads.
+func spliceWait(wait func(func(uintptr) bool) error, op func(fd int) (int64, error)) (n int64, err error) {
+	waitErr := wait(func(fd uintptr) bool {
+		n, err = op(int(fd))
+		return err != unix.EAGAIN
+	})
+	if waitErr != nil {
+		return 0, waitErr
 	}
-	fds := []unix.PollFd{{Fd: int32(fd), Events: events}}
+	return n, err
+}
+
+func spliceOnce(from, to, size int) (int64, error) {
 	for {
-		// AUD-30: use a finite poll timeout but renew it on expiry instead of
-		// returning ETIMEDOUT. A fixed 60s idle kill tears down idle-but-healthy
-		// CONNECT tunnels (websockets, long-poll); the io.Copy fallback imposes
-		// no such limit, so we match it — we only return on a real error/hangup.
-		// POLLERR/POLLHUP/POLLNVAL are reported regardless of Events, so a
-		// closed/errored fd still wakes the poll and lets the caller's next
-		// splice observe the error and exit.
-		n, err := unix.Poll(fds, 60000)
-		if err != nil {
-			if err == unix.EINTR {
-				continue
-			}
-			return err
+		n, err := unix.Splice(from, nil, to, nil, size, unix.SPLICE_F_MOVE|unix.SPLICE_F_NONBLOCK)
+		if err != unix.EINTR {
+			return n, err
 		}
-		if n == 0 {
-			// Idle timeout: nothing ready yet. Keep waiting rather than killing
-			// a healthy tunnel.
-			continue
-		}
-		return nil
 	}
 }

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/alpkeskin/rota/core/internal/database"
@@ -9,6 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
+
+// ErrBadCredentials is an Authenticate failure that is the caller's: any other
+// error means the check itself could not run.
+var ErrBadCredentials = errors.New("invalid credentials")
 
 // UserRepository handles proxy_users database operations
 type UserRepository struct {
@@ -231,14 +236,17 @@ func (r *UserRepository) Delete(ctx context.Context, id int) error {
 // Authenticate checks username/password and returns the user if valid.
 func (r *UserRepository) Authenticate(ctx context.Context, username, password string) (*models.ProxyUser, error) {
 	u, err := r.GetByUsername(ctx, username)
-	if err != nil || u == nil {
-		return nil, fmt.Errorf("user not found")
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, fmt.Errorf("%w: user not found", ErrBadCredentials)
 	}
 	if !u.Enabled {
-		return nil, fmt.Errorf("user disabled")
+		return nil, fmt.Errorf("%w: user disabled", ErrBadCredentials)
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
-		return nil, fmt.Errorf("invalid password")
+		return nil, fmt.Errorf("%w: wrong password", ErrBadCredentials)
 	}
 	return u, nil
 }

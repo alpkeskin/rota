@@ -1,8 +1,10 @@
 package api
 
 import (
+	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -94,7 +96,7 @@ func (rl *authRateLimiter) Middleware() func(http.Handler) http.Handler {
 					"remaining", remaining.String(),
 				)
 				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", remaining.String())
+				w.Header().Set("Retry-After", retryAfter(remaining))
 				w.WriteHeader(http.StatusTooManyRequests)
 				w.Write([]byte(`{"error":"Login temporarily disabled due to too many requests. Try again later."}`))
 				return
@@ -109,7 +111,7 @@ func (rl *authRateLimiter) Middleware() func(http.Handler) http.Handler {
 					"remaining", remaining.String(),
 				)
 				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", remaining.String())
+				w.Header().Set("Retry-After", retryAfter(remaining))
 				w.WriteHeader(http.StatusTooManyRequests)
 				w.Write([]byte(`{"error":"Too many failed login attempts from your IP. Try again later."}`))
 				return
@@ -129,7 +131,7 @@ func (rl *authRateLimiter) Middleware() func(http.Handler) http.Handler {
 				)
 				rl.mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", rl.globalLockout.String())
+				w.Header().Set("Retry-After", retryAfter(rl.globalLockout))
 				w.WriteHeader(http.StatusTooManyRequests)
 				w.Write([]byte(`{"error":"Login temporarily disabled due to too many requests. Try again later."}`))
 				return
@@ -243,4 +245,9 @@ type statusWriter struct {
 func (sw *statusWriter) WriteHeader(code int) {
 	sw.status = code
 	sw.ResponseWriter.WriteHeader(code)
+}
+
+// retryAfter formats d for the Retry-After header, which takes whole seconds.
+func retryAfter(d time.Duration) string {
+	return strconv.Itoa(int(math.Ceil(d.Seconds())))
 }

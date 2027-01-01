@@ -207,7 +207,6 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"failed to persist geo filters"}`, http.StatusInternalServerError)
 			return
 		}
-		pool.GeoFilters = req.GeoFilters
 		filtersUpdated = true
 	}
 	// Update ISP filters if provided
@@ -217,7 +216,6 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"failed to persist ISP filters"}`, http.StatusInternalServerError)
 			return
 		}
-		pool.ISPFilters = req.ISPFilters
 		filtersUpdated = true
 	}
 	// Update tag filters if provided
@@ -227,7 +225,6 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"failed to persist tag filters"}`, http.StatusInternalServerError)
 			return
 		}
-		pool.TagFilters = req.TagFilters
 		filtersUpdated = true
 	}
 	// Update protocol filters if provided
@@ -237,7 +234,6 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"failed to persist protocol filters"}`, http.StatusInternalServerError)
 			return
 		}
-		pool.ProtocolFilters = req.ProtocolFilters
 		filtersUpdated = true
 	}
 
@@ -248,11 +244,11 @@ func (h *PoolHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		if updated, err := h.poolRepo.GetByID(r.Context(), id); err == nil && updated != nil {
 			pool = updated
-			pool.GeoFilters = req.GeoFilters
-			pool.ISPFilters = req.ISPFilters
-			pool.TagFilters = req.TagFilters
-			pool.ProtocolFilters = req.ProtocolFilters
 		}
+	}
+	// The request may hold only some of the filters; answer with all of them.
+	if err := h.poolRepo.LoadFilters(r.Context(), []*models.ProxyPool{pool}); err != nil {
+		h.logger.Warn("failed to load pool filters", "pool_id", id, "error", err)
 	}
 
 	writeJSON(w, http.StatusOK, pool)
@@ -377,7 +373,7 @@ func (h *PoolHandler) Sync(w http.ResponseWriter, r *http.Request) {
 	}
 	count, err := h.poolSvc.SyncPool(r.Context(), id)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusInternalServerError)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"synced": count})
@@ -405,7 +401,7 @@ func (h *PoolHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 
 	job, err := services.RunPoolHealthCheckAsync(r.Context(), h.poolSvc, id, pool.Name, body.URL, body.Workers)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusInternalServerError)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{

@@ -21,8 +21,8 @@ import (
 
 type fixedSelector struct{ p *models.Proxy }
 
-func (s fixedSelector) Select(context.Context) (*models.Proxy, error) { return s.p, nil }
-func (s fixedSelector) Refresh(context.Context) error                 { return nil }
+func (s fixedSelector) Select(context.Context, map[int]bool) (*models.Proxy, error) { return s.p, nil }
+func (s fixedSelector) Refresh(context.Context) error                               { return nil }
 
 // failureEnv serves requests through one stored proxy, by pool or globally.
 type failureEnv struct {
@@ -172,7 +172,7 @@ type sequenceSelector struct {
 	next    int
 }
 
-func (s *sequenceSelector) Select(context.Context) (*models.Proxy, error) {
+func (s *sequenceSelector) Select(context.Context, map[int]bool) (*models.Proxy, error) {
 	p := s.proxies[s.next%len(s.proxies)]
 	s.next++
 	return p, nil
